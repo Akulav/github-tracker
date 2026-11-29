@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 
 use super::app::App;
-use crate::backend::github::Repo;
+use crate::backend::github::{CiState, Repo};
 use crate::backend::stats::{self, Freshness};
 
 #[derive(Clone)]
@@ -29,7 +29,8 @@ pub struct RepoInfo {
     pub recent_weeks: Vec<u32>,
     pub commits_4w: u32,
     pub attention: u32,
-    pub loaded: bool,
+    pub ci: Option<CiState>,
+    pub html_url: String,
 }
 
 impl App {
@@ -60,7 +61,8 @@ impl App {
             commits_4w: weekly[weekly.len() - 4..].iter().sum(),
             recent_weeks: weekly[weekly.len() - 26..].to_vec(),
             attention: stats::attention(r, d, now),
-            loaded: d.is_some(),
+            ci: d.and_then(|d| d.ci.as_ref()).map(|c| c.state),
+            html_url: r.html_url.clone(),
         }
     }
 

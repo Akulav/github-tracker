@@ -4,6 +4,39 @@ All notable changes to Akulav Tracker are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Older versions are described on the
 [releases page](https://github.com/Akulav/github-tracker/releases).
 
+## [2.0.0] - 2026-11-29
+
+### Changed
+- **A new window, drawn with GPUI** (Zed's GPU-accelerated UI) instead of egui. The system's own title bar with
+  full-size Windows 11 minimise / maximise / close buttons and snap layouts. It follows your system's light or dark
+  mode, with the look of Akulav's other apps (AutoNode, AkulavBox): their neutrals, 16 px cards, the blue → indigo
+  gradient for primary buttons and a commit-green accent. The app's own icon in the sidebar and on the sign-in page.
+- **Idle means idle**: the window sleeps until something happens (a sync result, a key, the mouse); a once-a-second
+  tick only redraws when something shown changed. Measured: 0 ms of CPU in 10 s idle.
+- **Far fewer API calls.** Commit counts, newest commits, languages and CI for 25 repositories come in one GraphQL
+  query (they were two REST calls per repository), and every other request is conditional (ETag): unchanged data
+  comes back as `304 Not Modified`, which doesn't count against your rate limit. The answers are kept on disk
+  (`http-cache.json`, bounded, entries unused for 30 days dropped).
+- **Rate limits are waited out, not hit**: a secondary limit's `Retry-After` is respected, a limit that resets within
+  90 s is waited for, and requests slow down when fewer than 100 are left this hour.
+- The repository list draws only the rows on screen (thousands of repositories scroll smoothly).
+- On Linux the release is built on Ubuntu 22.04 (glibc 2.35+, X11 or Wayland); it was a glibc 2.28 cross build.
+
+### Added
+- **Failing CI alerts**: each repository's newest default-branch commit's checks (GitHub Actions and other CI) show
+  as a badge in the list and on its page. A notice appears when a repository's checks turn red (Settings → *Tell me
+  when CI fails*), a red line in the sidebar counts them, the overview lists them first, and a *Failing CI* filter
+  shows just those.
+- On a repository's page: *Issues* and *Actions* buttons, *Copy clone URL*, and `O` opens it on GitHub; every row in
+  the list has an ↗ to open it on GitHub; commits open on GitHub with a click.
+- *Clear cache* and a count of answers served from the cache in Settings; API calls left in the sidebar.
+- `/` and `PgUp` / `PgDn` in the list (as the README said).
+
+### Security
+- Anything that looks like a GitHub token is masked (`[token]`) in every error message and notice, on top of the
+  token never being written anywhere but the keychain. Repository names travel as GraphQL variables, never pasted
+  into a query.
+
 ## [1.3.0] - 2026-11-21
 
 ### Changed

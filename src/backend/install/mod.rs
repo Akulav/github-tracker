@@ -39,7 +39,7 @@ pub const MARKER: &str = ".akulav-tracker-install";
 /// Everything the app keeps in its data folder (deleted on uninstall, never anything else).
 pub const DATA_ENTRIES: &[&str] = &["avatars", "update", "cache.json", "token", "window.ron", "settings.json"];
 /// Window size and position, kept by the UI toolkit in the data folder (not in the OS's app-data folder).
-pub const WINDOW_STATE_FILE: &str = "window.ron";
+pub const WINDOW_STATE_FILE: &str = "window.json";
 const NEW_SUFFIX: &str = ".new";
 const OLD_SUFFIX: &str = ".old";
 

@@ -4,6 +4,7 @@ pub mod auth;
 pub mod cache;
 pub mod demo;
 pub mod github;
+pub mod httpcache;
 pub mod install;
 pub mod jobs;
 pub mod net;

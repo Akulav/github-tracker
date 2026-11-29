@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Akulav Tracker's icon (master): a commit-green branch on a dark tile. assets/icon.png (256 px, the window and the
+       sidebar) and assets/icon.ico (the .exe, the setup) are drawn from it. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d222c"/>
+      <stop offset="1" stop-color="#0c0f15"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4be3a8"/>
+      <stop offset="1" stop-color="#22b883"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)" stroke="#2a303b" stroke-width="2"/>
+  <g fill="none" stroke="url(#green)" stroke-width="15" stroke-linecap="round">
+    <path d="M92 86 V170"/>
+    <path d="M92 148 C 104 118 150 120 162 98"/>
+    <circle cx="92" cy="72" r="16"/>
+    <circle cx="92" cy="186" r="16"/>
+    <circle cx="168" cy="88" r="16"/>
+  </g>
+</svg>

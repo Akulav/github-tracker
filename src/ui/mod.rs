@@ -1,11 +1,14 @@
+//! The window (Zed's GPUI): state and events in `app.rs`, the pages each in their own file.
+
 pub mod app;
-mod charts;
-mod derive;
-mod detail;
-mod login;
-mod maintenance;
-mod overview;
-mod repos;
-mod settings_page;
-mod theme;
-mod widgets;
+pub mod charts;
+pub mod chrome;
+pub mod derive;
+pub mod detail;
+pub mod login;
+pub mod maintenance;
+pub mod overview;
+pub mod repos;
+pub mod settings_page;
+pub mod theme;
+pub mod widgets;

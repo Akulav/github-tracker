@@ -31,7 +31,7 @@ One file per system. The same file installs the app the first time and updates i
 | Platform | File | Notes |
 | :-- | :-- | :-- |
 | 🪟 **Windows 10 / 11** (x64) | [`AkulavTracker-setup.exe`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-setup.exe) | Asks where to install. No admin rights needed. |
-| 🐧 **Linux** (x64) | [`AkulavTracker-linux-x64`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-linux-x64) | glibc 2.28+, OpenGL, X11 or Wayland |
+| 🐧 **Linux** (x64) | [`AkulavTracker-linux-x64`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-linux-x64) | glibc 2.35+, Vulkan, X11 or Wayland |
 | 🍎 **macOS** (Apple Silicon) | [`AkulavTracker-macos-arm64`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-macos-arm64) | macOS 12+ |
 
 Every release also ships `SHA256SUMS.txt` so you can verify your download.
@@ -45,15 +45,15 @@ Every release also ships `SHA256SUMS.txt` so you can verify your download.
 ### 📊 Overview
 - Repositories, total commits, lines of code, stars and your commit-day streak.
 - A year of weekly commit activity and a **contribution calendar** across all repositories.
-- Language breakdown over everything you own.
+- Language breakdown over everything you own, and **failing CI first**: a notice when a repository's checks turn red.
 
 </td>
 <td width="50%" valign="top">
 
 ### 🗂️ Repositories
-- Search, filter (mine / private / public / forks / archived / needs attention) and sort by last
+- Search, filter (mine / private / public / forks / archived / needs attention / **failing CI**) and sort by last
   commit, name, commits, lines or stars.
-- Every row has a 6-month sparkline and a color-coded "last commit" pill.
+- Every row has a 6-month sparkline, its CI state, and an ↗ that opens it on GitHub.
 
 </td>
 </tr>
@@ -78,9 +78,10 @@ Every release also ships `SHA256SUMS.txt` so you can verify your download.
 <td width="50%" valign="top">
 
 ### ⚡ Fast & light
-- A single native binary written in Rust. No .NET, no Electron.
-- The last sync is cached, so the app opens instantly and only refetches repositories that changed
-  (or whose statistics are more than a day old).
+- A single native binary written in Rust, drawn on the GPU with [GPUI](https://www.gpui.rs). No .NET, no Electron;
+  0% CPU while idle.
+- The last sync is cached, so the app opens instantly. A sync asks GitHub with **ETags** (unchanged data is free)
+  and **batched GraphQL** (25 repositories per query), and waits out rate limits instead of hitting them.
 
 </td>
 <td width="50%" valign="top">
@@ -149,9 +150,9 @@ keep everything in place.
 | `settings.json` | app settings |
 | `cache.json` | last sync of your repositories and statistics |
 | `avatars/` | cached avatars |
-| `window.ron` | window size and position |
+| `http-cache.json` | GitHub's last answers with their ETags (conditional requests) |
+| `window.json` | window size and position |
 | `update/` | a downloaded update while it is being applied |
-| `token` | saved sign-in (Linux only) |
 | `.akulav-tracker-install` | marks the install folder (holds the installed version) |
 
 Set `AKULAV_DATA_DIR` to use a different data folder.
@@ -161,9 +162,10 @@ Set `AKULAV_DATA_DIR` to use a different data folder.
 | Keys | Does |
 | :-- | :-- |
 | `Ctrl+1` … `Ctrl+4` | Overview, Repositories, Maintenance, Settings |
-| `Ctrl+F` or `/` | Search repositories |
+| `Ctrl+F`, `Ctrl+K` or `/` | Search repositories |
 | `↑` `↓` `PgUp` `PgDn` `Enter` | Move through the list, open a repository |
-| `Esc` `Backspace` `Alt+←` mouse back | Go back |
+| `O` | Open the repository on GitHub |
+| `Esc` `Backspace` `Alt+←` | Go back |
 | `F5` / `Ctrl+R` | Sync (`Shift+F5` refetches everything) |
 
 ## 🖥️ Command line
@@ -223,8 +225,8 @@ The Windows setup needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 iscc /DAppVersion=1.1.2 /DSourceExe=%CD%\target\release\AkulavTracker.exe installer\akulav-tracker.iss
 ```
 
-It writes `dist\AkulavTracker-setup.exe`. For a Linux binary that runs on older distros:
-`pip install ziglang && cargo install cargo-zigbuild`, then `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28`.
+It writes `dist\AkulavTracker-setup.exe`. On Linux GPUI needs the X11 / Wayland / xkbcommon / Vulkan / fontconfig
+development packages (see `.github/workflows/build.yml` for the list).
 Debug builds never offer to install themselves (pass `--here` to a release build for the same). `cargo test` runs the unit tests.
 
 </details>
@@ -237,7 +239,7 @@ Debug builds never offer to install themselves (pass `--here` to a release build
 
 ## 🙏 Credits
 
-Icons by [Phosphor Icons](https://phosphoricons.com) (MIT). Segoe UI on Windows (the system's font); elsewhere Inter by Rasmus Andersson (SIL OFL 1.1, see `assets/fonts`).
+The window is drawn with [GPUI](https://www.gpui.rs) by Zed Industries (Apache-2.0). Segoe UI on Windows (the system's font); elsewhere Inter by Rasmus Andersson (SIL OFL 1.1, see `assets/fonts`).
 DejaVu Sans Mono (Bitstream Vera license).
 
 ---

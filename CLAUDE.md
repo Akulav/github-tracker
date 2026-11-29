@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Notes for working on **Akulav Tracker** (repo `github-tracker`, crate `akulav-tracker`), made by Akulav: every GitHub
-repository the user owns at a glance, and which ones need attention. Rust + eframe/egui. It only talks to GitHub.
+repository the user owns at a glance, and which ones need attention. Rust + GPUI (Zed's UI). It only talks to GitHub.
 One file per OS that installs and updates itself (same model as `akulav-mc-launcher`).
 
 ## Commands
@@ -18,8 +18,10 @@ cargo build --release
 - `src/backend/` — `github.rs` (API client), `auth.rs` (token sign-in, stored in the OS keyring via `keyring`),
   `cache.rs`, `stats.rs`, `jobs.rs` (background work), `demo.rs` (offline sample data), `settings.rs`, `net.rs`,
   `update.rs` (GitHub releases + `SHA256SUMS.txt`), `install/`
-- `src/ui/` — egui app (`app.rs`), pages (`overview.rs`, `repos.rs`, `detail.rs`, `maintenance.rs`, `login.rs`,
-  `settings_page.rs`), `charts.rs`, `derive.rs`, `theme.rs`, `widgets.rs`
+- `src/ui/` — GPUI app (`app.rs`: state, events, keys, root view; `chrome.rs`: sidebar, toasts, dialogs, install),
+  pages (`overview.rs`, `repos.rs`, `detail.rs`, `maintenance.rs`, `login.rs`, `settings_page.rs`), `charts.rs`,
+  `derive.rs`, `theme.rs` (light + dark tokens), `widgets.rs` (text field, buttons, cards, tooltips)
+- `src/backend/httpcache.rs` — ETags + bodies on disk; every API GET is conditional
 - `installer/akulav-tracker.iss` — Inno Setup script. **Never change its AppId.**
 
 ## Rules
@@ -27,7 +29,11 @@ cargo build --release
 - The GitHub token lives only in the OS keyring. Never write it to settings, cache, logs or error messages.
 - Use the demo data for screenshots and UI checks; never commit real account data or tokens (test strings like the
   one in `auth.rs` tests must stay obviously fake).
-- Never block the UI thread on network calls; they go through `jobs.rs`. Respect GitHub rate limits (use the cache).
+- Never block the UI thread on network calls; they go through `jobs.rs` (events arrive on a futures channel the
+  window awaits: never add a polling timer). Respect GitHub rate limits: GETs go through `Api::get` (ETag, backoff),
+  per-repository fields through the batched `Api::summaries` GraphQL query (names as variables, never in the query).
+- Anything shown or logged from an error goes through `github::redact` (token-shaped text masked).
+- `AKULAV_START_PAGE=repos|repo|maintenance|settings` with `--demo` opens a page directly (screenshots).
 - Release asset names are read by installed copies' updater: keep them. Version in `Cargo.toml`, changes in
   `CHANGELOG.md`; `Cargo.lock` is committed.
 

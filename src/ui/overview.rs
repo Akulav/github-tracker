@@ -1,237 +1,198 @@
-//! Overview: totals, activity over the year, languages and what needs attention.
+//! Overview: totals, activity over the year, languages, freshness, what's active, what needs attention, and
+//! failing CI. Also the page frame and the small repository rows the other pages share.
 
 use chrono::Utc;
-use egui::{vec2, Align, Align2, Color32, CornerRadius, Layout, RichText, Sense, Ui};use egui_phosphor::regular as ph;
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, Hsla, Window};
 
 use super::app::{App, Page};
 use super::charts;
 use super::derive::RepoInfo;
-use super::theme::*;
-use super::widgets::*;
+use super::theme::{language_color, Theme};
+use super::widgets::{card, card_head, chip, dot, empty_state, page_header, stat_tile};
+use crate::backend::github::CiState;
 use crate::backend::stats::{self, Freshness};
 
-pub const PAGE_MARGIN: f32 = 28.0;
-
-/// Scrollable page body with the standard margins.
-pub fn page(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
-    egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin { left: PAGE_MARGIN as i8, right: PAGE_MARGIN as i8, top: 22, bottom: 28 }).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-    });
+/// A page: scrolls, keeps a readable width, the same padding everywhere.
+pub fn page(app: &App, id: &'static str, content: Div) -> AnyElement {
+    div()
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&app.page_scroll)
+        .child(div().w_full().max_w(px(1280.)).mx_auto().p(px(28.)).flex().flex_col().gap(px(18.)).child(content))
+        .into_any_element()
 }
 
-/// Lay out `n` equal columns with `gap` between them.
-pub fn columns(ui: &mut Ui, n: usize, gap: f32, mut add: impl FnMut(&mut Ui, usize, f32)) {
-    // The first frame can be narrower than the gaps; never ask for a negative size.
-    let w = ((ui.available_width() - gap * (n as f32 - 1.0)) / n as f32).max(0.0);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for i in 0..n {
-            ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(w);
-                add(ui, i, w)
-            });
-        }
-    });
+pub fn row2(a: impl IntoElement, b: impl IntoElement) -> Div {
+    div().flex().flex_wrap().gap(px(18.)).child(div().flex_1().min_w(px(360.)).flex().flex_col().child(a)).child(div().flex_1().min_w(px(360.)).flex().flex_col().child(b))
 }
 
-/// A clickable compact repository row: language dot, name, and a value on the right.
-pub fn mini_row(ui: &mut Ui, r: &RepoInfo, right: &str, right_color: Color32, sub: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
-    let p = ui.painter();
-    if hover > 0.0 {
-        p.rect_filled(rect, CornerRadius::same(R_MD), with_alpha(egui::Color32::WHITE, (hover * 8.0) as u8));
+/// One repository in a short list: clickable, name and a note, something on the right.
+pub fn mini_row(t: Theme, cx: &mut Context<App>, key: (&'static str, usize), r: &RepoInfo, right: String, right_color: gpui::Rgba, sub: String) -> impl IntoElement {
+    let id = r.id;
+    let hover = t.surface2;
+    div()
+        .id(key)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .py(px(7.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(dot(t.freshness(r.fresh), 8.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .child(div().font_weight(FontWeight::MEDIUM).whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.name.clone()))
+                .child(div().text_size(px(12.)).text_color(t.text3).child(sub)),
+        )
+        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(right_color).child(right))
+        .on_click(cx.listener(move |app, _, _, cx| {
+            app.open_repo(id);
+            cx.notify();
+        }))
+}
+
+pub fn top_languages(langs: &[(String, u64)], n: usize) -> Vec<(String, u64, Hsla)> {
+    let mut out: Vec<(String, u64, Hsla)> = langs.iter().take(n).map(|(l, b)| (l.clone(), *b, language_color(l))).collect();
+    let rest: u64 = langs.iter().skip(n).map(|(_, b)| b).sum();
+    if rest > 0 {
+        out.push(("Other".into(), rest, gpui::hsla(0., 0., 0.55, 1.)));
     }
-    let lc = r.language.as_deref().map(language_color).unwrap_or(FAINT);
-    p.circle_filled(rect.left_center() + vec2(12.0, 0.0), 5.0, lc);
-    p.text(rect.left_center() + vec2(26.0, -8.0), Align2::LEFT_CENTER, charts::truncate(&r.name, 30), semibold(13.5), TEXT);
-    p.text(rect.left_center() + vec2(26.0, 9.0), Align2::LEFT_CENTER, sub, regular(11.5), MUTED);
-    p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, right, semibold(13.0), right_color);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    out
 }
 
 impl App {
-    pub fn overview_page(&mut self, ui: &mut Ui) {
+    pub fn overview_page(&mut self, t: Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Utc::now();
-        let counted = self.counted();
-        let totals = stats::totals(counted.iter().copied(), &self.details, now);
-        let infos = self.infos(counted, now);
-        let name = self.session().map(|s| s.user.name.clone().unwrap_or_else(|| s.user.login.clone())).unwrap_or_default();
-        let mut open: Option<u64> = None;
-        let mut goto: Option<Page> = None;
+        let counted: Vec<_> = self.counted().into_iter().cloned().collect();
+        let totals = stats::totals(counted.iter(), &self.details, now);
+        let infos = self.infos(counted.iter(), now);
+        let user = self.session().map(|s| s.user.clone()).unwrap_or_default();
+        let first = user.name.as_deref().and_then(|n| n.split_whitespace().next()).unwrap_or(&user.login).to_string();
+        let synced = self.synced_at.map(|s| format!("synced {}", stats::ago(s, now))).unwrap_or_else(|| "not synced yet".into());
 
-        page(ui, "overview", |ui| {
-            let first = name.split_whitespace().next().unwrap_or(&name).to_string();
-            let synced = self.synced_at.map(|t| format!("synced {}", stats::ago(t, now))).unwrap_or_else(|| "not synced yet".into());
-            page_header(ui, "Overview", &format!("Hey, {first}"), Some(&format!("{} repositories  ·  {synced}", totals.repos)));
-            ui.add_space(GAP);
-
-            if self.repos.is_empty() {
-                empty_state(ui, self.sync.running);
-                return;
-            }
-
-            // KPI tiles.
-            let attention = infos.iter().filter(|r| !r.archived && matches!(r.fresh, Freshness::Stale | Freshness::Dormant)).count();
-            let tiles: [(&str, Color32, String, &str, String); 6] = [
-                (ph::BOOKS, BLUE, stats::grouped(totals.repos as u64), "Repositories", format!("{} private  ·  {} public", totals.private, totals.repos - totals.private)),
-                (ph::GIT_COMMIT, ACCENT_HI, stats::compact(totals.commits), "Commits", format!("{} in the last 30 days", stats::grouped(totals.commits_30d as u64))),
-                (
-                    ph::CODE,
-                    PURPLE,
-                    format!("{}{}", if totals.lines_estimated { "≈" } else { "" }, stats::compact(totals.lines)),
-                    "Lines of code",
-                    if totals.lines_estimated { "some estimated from file sizes".into() } else { "net lines across history".into() },
-                ),
-                (ph::STAR, GOLD, stats::compact(totals.stars), "Stars", format!("{} forks  ·  {} open issues", stats::compact(totals.forks), stats::compact(totals.open_issues))),
-                (ph::FIRE, ORANGE, totals.streak.to_string(), "Day streak", if totals.streak > 0 { "days in a row with commits".into() } else { "commit today to start one".into() }),
-                (ph::HEARTBEAT, freshness_color(Freshness::Dormant), attention.to_string(), "Need attention", "no commits in 3+ months".into()),
-            ];
-            const ATTENTION_TILE: usize = 5;
-            super::detail::tile_grid(ui, &tiles, |i, r| {
-                if i == ATTENTION_TILE && r.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the maintenance radar").clicked() {
-                    goto = Some(Page::Maintenance);
-                }
-            });
-            vgap(ui);
-
-            // Everything below sits on one 3-column grid; cards in a row share their height.
-            let wide = ui.available_width() > 900.0;
-            let activity = |ui: &mut Ui| {
-                card_header(ui, ph::CHART_LINE_UP, "Commit activity", "commits per week, last 12 months", |_| {});
-                charts::area_chart(ui, &stats::weekly_from_grid(&totals.daily), totals.first_week, 210.0, ACCENT_HI);
-            };
-            let languages = |ui: &mut Ui| {
-                card_header(ui, ph::CODE, "Languages", "share of the code, by file size", |_| {});
-                let top: Vec<(String, u64, Color32)> = top_languages(&totals.languages, 6);
-                let total_bytes: u64 = totals.languages.iter().map(|l| l.1).sum();
-                ui.horizontal(|ui| {
-                    charts::donut(ui, &top, 150.0, &totals.languages.len().to_string(), "languages", &|b| stats::bytes(b));
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(4.0);
-                        for (l, b, c) in &top {
-                            let pct = *b as f64 * 100.0 / total_bytes.max(1) as f64;
-                            dot_label(ui, *c, &format!("{l}  {pct:.0}%"), MUTED);
-                            ui.add_space(-6.0);
-                        }
-                    });
-                });
-            };
-            if wide {
-                card_row(ui, "activity_languages", 3, &[2, 1], |ui, i| if i == 0 { activity(ui) } else { languages(ui) });
+        let mut content = div().flex().flex_col().gap(px(18.)).child(page_header(
+            t,
+            "Overview",
+            format!("Hey, {first}"),
+            Some(format!("{} repositories · {synced}", totals.repos)),
+        ));
+        if counted.is_empty() {
+            let (title, body) = if self.sync.running {
+                ("Fetching your repositories…", "The first sync reads every repository's statistics; it takes a moment.")
             } else {
-                full_card(ui, activity);
-                vgap(ui);
-                full_card(ui, languages);
-            }
-            vgap(ui);
-
-            full_card(ui, |ui| {
-                card_header(ui, ph::CALENDAR_DOTS, "Contribution calendar", "commits per day across all counted repositories", |_| {});
-                charts::heatmap(ui, totals.first_week, &totals.daily, now);
-            });
-            vgap(ui);
-
-            // Freshness, most active and needs attention.
-            let mut active: Vec<&RepoInfo> = infos.iter().filter(|r| r.commits_4w > 0).collect();
-            active.sort_by_key(|r| std::cmp::Reverse(r.commits_4w));
-            let mut needs: Vec<&RepoInfo> = infos.iter().filter(|r| !r.archived && r.days.is_some()).collect();
-            needs.sort_by_key(|r| std::cmp::Reverse(r.attention));
-            let mut block = |ui: &mut Ui, i: usize| match i {
-                0 => {
-                    card_header(ui, ph::CLOCK_COUNTDOWN, "Freshness", "time since each repository's last commit", |_| {});
-                    let segs: Vec<(String, u64, Color32)> = Freshness::ALL.iter().map(|f| (format!("{} · {}", f.label(), f.range()), totals.buckets[f.index()] as u64, freshness_color(*f))).collect();
-                    charts::stacked_bar(ui, &segs, 14.0, &|n| format!("{n} repositories"));
-                    ui.add_space(8.0);
-                    for f in Freshness::ALL {
-                        let c = totals.buckets[f.index()];
-                        if c == 0 && f == Freshness::Unknown {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            dot_label(ui, freshness_color(f), f.label(), TEXT);
-                            ui.label(RichText::new(f.range()).font(regular(11.5)).color(FAINT));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(c.to_string()).font(semibold(13.0)).color(TEXT));
-                            });
-                        });
-                        ui.add_space(-6.0);
-                    }
-                    ui.add_space(10.0);
-                    if ghost_button(ui, &format!("Open maintenance radar  {}", ph::ARROW_RIGHT)).clicked() {
-                        goto = Some(Page::Maintenance);
-                    }
-                }
-                1 => {
-                    card_header(ui, ph::LIGHTNING, "Most active", "commits in the last 4 weeks", |_| {});
-                    if active.is_empty() {
-                        ui.label(RichText::new("No commits in the last 4 weeks.").color(MUTED));
-                    }
-                    for r in active.iter().take(6) {
-                        let sub = r.last.map(|t| format!("last commit {}", stats::ago(t, now))).unwrap_or_default();
-                        if mini_row(ui, r, &format!("{} {}", r.commits_4w, ph::GIT_COMMIT), ACCENT_HI, &sub) {
-                            open = Some(r.id);
-                        }
-                    }
-                }
-                _ => {
-                    card_header(ui, ph::WRENCH, "Needs attention", "longest without a commit", |_| {});
-                    if needs.is_empty() {
-                        ui.label(RichText::new("Nothing needs you right now.").color(MUTED));
-                    }
-                    for r in needs.iter().take(6) {
-                        let sub = format!("{}  ·  {} open issues", r.fresh.label(), r.open_issues);
-                        if mini_row(ui, r, &stats::short_age(r.days.unwrap_or(0)), freshness_color(r.fresh), &sub) {
-                            open = Some(r.id);
-                        }
-                    }
-                }
+                ("No repositories yet", "Press F5 to sync, or check the filters in Settings.")
             };
-            if wide {
-                card_row(ui, "overview_lists", 3, &[1, 1, 1], &mut block);
-            } else {
-                for i in 0..3 {
-                    if i > 0 {
-                        vgap(ui);
-                    }
-                    full_card(ui, |ui| block(ui, i));
-                }
+            return page(self, "overview", content.child(empty_state(t, title, body)));
+        }
+
+        let lines = if totals.lines_estimated { format!("≈ {}", stats::compact(totals.lines)) } else { stats::compact(totals.lines) };
+        content = content.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(14.))
+                .child(stat_tile(t, "⑂", t.brand_a, totals.repos.to_string(), "Repositories", format!("{} private", totals.private)))
+                .child(stat_tile(t, "●", t.accent, stats::compact(totals.commits), "Commits", "on default branches"))
+                .child(stat_tile(t, "≡", t.info, lines, "Lines of code", if totals.lines_estimated { "some estimated from size" } else { "added minus removed" }))
+                .child(stat_tile(t, "★", t.warn, stats::compact(totals.stars), "Stars", format!("{} forks", stats::compact(totals.forks))))
+                .child(stat_tile(t, "↗", t.good, totals.commits_30d.to_string(), "Last 30 days", format!("{}-day streak", totals.streak))),
+        );
+
+        // Failing CI first: it's what most likely needs you today.
+        let failing: Vec<RepoInfo> = {
+            let ids: Vec<u64> = self.failing().iter().map(|r| r.id).collect();
+            infos.iter().filter(|i| ids.contains(&i.id)).cloned().collect()
+        };
+        if !failing.is_empty() {
+            let mut c = card(t).border_color(t.bad).child(card_head(t, "✕", "Failing CI", "the newest commit's checks failed on these default branches"));
+            for (i, r) in failing.iter().take(8).enumerate() {
+                let sub = r.last.map(|l| format!("last commit {}", stats::ago(l, now))).unwrap_or_default();
+                c = c.child(mini_row(t, cx, ("fail", i), r, "failing".into(), t.bad, sub));
             }
+            content = content.child(c);
+        }
+
+        let weekly = stats::weekly_from_grid(&totals.daily);
+        let langs = top_languages(&totals.languages, 7);
+        content = content.child(row2(
+            card(t)
+                .child(card_head(t, "↗", "Commit activity", "commits per week, last 12 months"))
+                .child(charts::week_bars(t, "wk", &weekly, totals.first_week, 120., t.accent)),
+            card(t)
+                .child(card_head(t, "</>", "Languages", "share of the code, by file size"))
+                .when(langs.is_empty(), |c| c.child(div().text_color(t.text3).child("No language data yet.")))
+                .when(!langs.is_empty(), |c| c.child(charts::stacked_bar(t, "lang", &langs, &|b| stats::bytes(b)))),
+        ));
+        content = content.child(
+            card(t)
+                .child(card_head(t, "▦", "Contribution calendar", "commits per day across all counted repositories"))
+                .child(charts::heatmap(t, "heat", totals.first_week, &totals.daily, now)),
+        );
+
+        // Freshness buckets.
+        let segs: Vec<(String, u64, Hsla)> =
+            Freshness::ALL.iter().map(|f| (format!("{} · {}", f.label(), f.range()), totals.buckets[f.index()] as u64, t.freshness(*f).into())).collect();
+        let fresh_card = card(t)
+            .child(card_head(t, "◷", "Freshness", "time since each repository's last commit"))
+            .child(charts::stacked_bar(t, "fresh", &segs, &|n| format!("{n} repositories")));
+
+        let mut active: Vec<&RepoInfo> = infos.iter().filter(|r| r.commits_4w > 0).collect();
+        active.sort_by_key(|r| std::cmp::Reverse(r.commits_4w));
+        let mut active_card = card(t).child(card_head(t, "ϟ", "Most active", "commits in the last 4 weeks"));
+        if active.is_empty() {
+            active_card = active_card.child(div().text_color(t.text3).child("No commits in the last 4 weeks."));
+        }
+        for (i, r) in active.iter().take(6).enumerate() {
+            let sub = r.language.clone().unwrap_or_default();
+            active_card = active_card.child(mini_row(t, cx, ("active", i), r, charts::plural(r.commits_4w as u64, "commit"), t.accent, sub));
+        }
+        content = content.child(row2(fresh_card, active_card));
+
+        let mut attention: Vec<&RepoInfo> = infos.iter().filter(|r| !r.archived && matches!(r.fresh, Freshness::Stale | Freshness::Dormant)).collect();
+        attention.sort_by_key(|r| std::cmp::Reverse(r.attention));
+        let mut att = card(t).child(
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_1().child(card_head(t, "⚑", "Needs attention", "longest without a commit")))
+                .child(div().id("all-att").text_size(px(12.5)).text_color(t.info).cursor_pointer().child("See all →").on_click(cx.listener(|app, _, _, cx| {
+                    app.go(Page::Maintenance);
+                    cx.notify();
+                }))),
+        );
+        if attention.is_empty() {
+            att = att.child(div().text_color(t.text3).child("Nothing needs you right now."));
+        }
+        for (i, r) in attention.iter().take(6).enumerate() {
+            let sub = format!("{} · {} open issues", r.fresh.label(), r.open_issues);
+            let right = r.days.map(stats::short_age).unwrap_or_default();
+            att = att.child(mini_row(t, cx, ("att", i), r, right, t.freshness(r.fresh), sub));
+        }
+        let ci_counts = infos.iter().fold((0, 0, 0), |(p, f, r), i| match i.ci {
+            Some(CiState::Passing) => (p + 1, f, r),
+            Some(CiState::Failing) => (p, f + 1, r),
+            Some(CiState::Running) => (p, f, r + 1),
+            None => (p, f, r),
         });
-
-        if let Some(id) = open {
-            self.open_repo(id);
-        } else if let Some(p) = goto {
-            self.go(p);
-        }
+        let ci_card = card(t)
+            .child(card_head(t, "✓", "Checks", "CI on each default branch's newest commit"))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(chip(t, format!("{} passing", ci_counts.0), t.good))
+                    .child(chip(t, format!("{} failing", ci_counts.1), t.bad))
+                    .child(chip(t, format!("{} running", ci_counts.2), t.warn)),
+            )
+            .child(div().text_size(px(12.)).text_color(t.text3).child("Repositories without CI aren't counted. A notice appears when a repository's checks turn red."));
+        content = content.child(row2(att, ci_card));
+        page(self, "overview", content)
     }
-}
-
-pub fn top_languages(langs: &[(String, u64)], n: usize) -> Vec<(String, u64, Color32)> {
-    let mut v: Vec<(String, u64, Color32)> = langs.iter().take(n).map(|(l, b)| (l.clone(), *b, language_color(l))).collect();
-    let rest: u64 = langs.iter().skip(n).map(|l| l.1).sum();
-    if rest > 0 {
-        v.push(("Other".into(), rest, FAINT));
-    }
-    v
-}
-
-pub fn empty_state(ui: &mut Ui, syncing: bool) {
-    ui.add_space(60.0);
-    ui.vertical_centered(|ui| {
-        if syncing {
-            spinner(ui, 40.0, ACCENT_HI);
-            ui.add_space(10.0);
-            ui.label(RichText::new("Fetching your repositories…").font(bold(18.0)));
-            ui.label(RichText::new("The first sync reads every repository's history; it takes a moment.").color(MUTED));
-        } else {
-            ui.label(RichText::new(ph::GIT_BRANCH).font(regular(48.0)).color(FAINT));
-            ui.label(RichText::new("No repositories yet").font(bold(18.0)));
-            ui.label(RichText::new("Press F5 to sync, or check the filters in Settings.").color(MUTED));
-        }
-    });
 }

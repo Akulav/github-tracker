@@ -3,7 +3,7 @@
 use chrono::{DateTime, Duration, Utc};
 
 use super::cache::Cache;
-use super::github::{Commit, CommitStat, Details, History, Repo, User, Week};
+use super::github::{Ci, CiState, Commit, CommitStat, Details, History, Repo, User, Week};
 use super::stats;
 
 pub fn enabled() -> bool {
@@ -136,6 +136,15 @@ pub fn cache(now: DateTime<Utc>) -> Cache {
             code_frequency,
             stats_pending: false,
             stats_unavailable: false,
+            // (a few red and running checks, so the CI alerts show in demo mode)
+            ci: (!*archived && i % 2 == 0).then(|| Ci {
+                state: match i % 10 {
+                    2 | 6 => CiState::Failing,
+                    4 => CiState::Running,
+                    _ => CiState::Passing,
+                },
+                url: format!("https://github.com/Akulav/{name}/actions"),
+            }),
         };
         c.repos.push(repo);
         c.details.insert(id, details);

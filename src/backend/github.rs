@@ -1,13 +1,15 @@
 //! GitHub REST API: the signed-in user, their repositories and per-repository statistics.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
-use reqwest::header::{HeaderMap, ACCEPT, LINK};
+use reqwest::header::{HeaderMap, ACCEPT, ETAG, IF_NONE_MATCH, LINK};
 use serde::{Deserialize, Serialize};
+
+use super::httpcache::HttpCache;
 
 const API: &str = "https://api.github.com";
 const API_PREFIX: &str = "https://api.github.com/";
@@ -130,6 +132,36 @@ pub struct Details {
     pub stats_pending: bool,
     /// GitHub doesn't compute statistics for this repository (very large history).
     pub stats_unavailable: bool,
+    /// Checks on the default branch's newest commit (GitHub Actions and other CI), if it has any.
+    #[serde(default)]
+    pub ci: Option<Ci>,
+}
+
+/// The combined state of the checks on a commit (GitHub's `statusCheckRollup`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CiState {
+    Passing,
+    Failing,
+    Running,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ci {
+    pub state: CiState,
+    /// The commit's page on GitHub (its checks are listed there).
+    pub url: String,
+}
+
+impl CiState {
+    /// GitHub's StatusState: SUCCESS, FAILURE, ERROR, PENDING, EXPECTED.
+    pub fn parse(s: &str) -> Option<CiState> {
+        match s {
+            "SUCCESS" => Some(CiState::Passing),
+            "FAILURE" | "ERROR" => Some(CiState::Failing),
+            "PENDING" | "EXPECTED" => Some(CiState::Running),
+            _ => None,
+        }
+    }
 }
 
 impl Details {
@@ -412,62 +444,127 @@ pub struct Api {
     http: reqwest::Client,
     token: String,
     pub rate: Arc<RateLimit>,
+    pub cache: Arc<HttpCache>,
+}
+
+/// Longest wait for a rate limit to reset before giving up with a message instead.
+const MAX_RATE_WAIT_S: i64 = 90;
+
+/// What a refused request asks for: wait this long and try again (`None`: stop).
+fn backoff(status: u16, headers: &HeaderMap, rate: &RateLimit, now: i64) -> Option<std::time::Duration> {
+    if status != 403 && status != 429 {
+        return None;
+    }
+    let num = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
+    // Secondary rate limit: GitHub says how long to wait.
+    if let Some(s) = num("retry-after") {
+        return (s <= MAX_RATE_WAIT_S).then(|| std::time::Duration::from_secs(s.max(1) as u64));
+    }
+    if rate.remaining.load(Ordering::Relaxed) == 0 {
+        let wait = rate.reset.load(Ordering::Relaxed) - now + 1;
+        return (wait > 0 && wait <= MAX_RATE_WAIT_S).then(|| std::time::Duration::from_secs(wait as u64));
+    }
+    // A 429 without numbers is a secondary limit too: back off a minute.
+    (status == 429).then(|| std::time::Duration::from_secs(60))
 }
 
 impl Api {
     pub fn new(http: reqwest::Client, token: String) -> Self {
-        Self { http, token, rate: Arc::new(RateLimit::default()) }
+        Self::with_cache(http, token, Arc::new(HttpCache::memory()))
+    }
+
+    pub fn with_cache(http: reqwest::Client, token: String, cache: Arc<HttpCache>) -> Self {
+        Self { http, token, rate: Arc::new(RateLimit::default()), cache }
+    }
+
+    fn rate_message(&self) -> String {
+        let reset = self.rate.reset.load(Ordering::Relaxed);
+        let at = DateTime::<Utc>::from_timestamp(reset, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+        format!("GitHub rate limit reached; it resets at {}", at.unwrap_or_else(|| "the top of the hour".into()))
+    }
+
+    /// Slow down when few requests are left this hour, so a big sync doesn't hit the wall.
+    async fn pace(&self) {
+        let left = self.rate.remaining.load(Ordering::Relaxed);
+        if (0..100).contains(&left) {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<Fetched<T>> {
         // URLs also come from `Link` headers; the token must never leave the API host.
         if !url.starts_with(API_PREFIX) {
-            bail!("refusing to send the token to {url}");
+            bail!("refusing to send the token to {}", redact(url));
         }
-        let mut attempt = 0;
+        let cached = self.cache.get(url);
+        let mut attempt = 0u32;
+        let mut waited = 0u32;
+        self.pace().await;
         let resp = loop {
-            let r = self
+            let mut req = self
                 .http
                 .get(url)
                 .bearer_auth(&self.token)
                 .header(ACCEPT, "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .send()
-                .await;
-            match r {
+                .header("X-GitHub-Api-Version", "2022-11-28");
+            if let Some(c) = &cached {
+                req = req.header(IF_NONE_MATCH, c.etag.as_str());
+            }
+            match req.send().await {
                 Ok(r) if r.status().is_server_error() && attempt < 2 => {}
-                Ok(r) => break r,
-                Err(e) if attempt >= 2 => return Err(e).with_context(|| format!("GET {url}")),
+                Ok(r) => {
+                    self.rate.observe(r.headers());
+                    match backoff(r.status().as_u16(), r.headers(), &self.rate, Utc::now().timestamp()) {
+                        Some(wait) if waited < 2 => {
+                            waited += 1;
+                            tokio::time::sleep(wait).await;
+                            continue;
+                        }
+                        _ => break r,
+                    }
+                }
+                Err(e) if attempt >= 2 => bail!("GET {}: {}", redact(url), redact(&e.to_string())),
                 Err(_) => {}
             }
             attempt += 1;
-            tokio::time::sleep(std::time::Duration::from_millis(600 * attempt)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(600 * attempt as u64)).await;
         };
-        self.rate.observe(resp.headers());
         let status = resp.status().as_u16();
+        if status == 304 {
+            if let Some(c) = cached {
+                self.cache.hits.fetch_add(1, Ordering::Relaxed);
+                let value = serde_json::from_str(&c.body).with_context(|| format!("unexpected cached answer for {}", redact(url)))?;
+                return Ok(Fetched::Ok(value, c.link));
+            }
+        }
+        self.cache.misses.fetch_add(1, Ordering::Relaxed);
         match status {
             202 => return Ok(Fetched::Pending),
             204 | 409 | 422 => return Ok(Fetched::Empty),
             404 => return Ok(Fetched::NotFound),
             401 => bail!("GitHub rejected the token (401). Sign in again."),
-            403 | 429 if self.rate.remaining.load(Ordering::Relaxed) == 0 => {
-                let reset = self.rate.reset.load(Ordering::Relaxed);
-                let at = DateTime::<Utc>::from_timestamp(reset, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
-                bail!("GitHub rate limit reached; it resets at {}", at.unwrap_or_else(|| "the top of the hour".into()))
+            403 | 429 if self.rate.remaining.load(Ordering::Relaxed) == 0 || resp.headers().contains_key("retry-after") => {
+                bail!("{}", self.rate_message())
             }
             _ => {}
         }
         let link = resp.headers().get(LINK).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let etag = resp.headers().get(ETAG).and_then(|v| v.to_str().ok()).map(str::to_string);
         let ok = resp.status().is_success();
-        let text = resp.text().await.with_context(|| format!("GET {url}"))?;
+        let text = resp.text().await.with_context(|| format!("GET {}", redact(url)))?;
+        if status == 200 {
+            if let Some(etag) = etag {
+                self.cache.put(url, etag, text.clone(), link.clone());
+            }
+        }
         if !ok {
             let msg = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
                 .unwrap_or(text);
-            bail!("GitHub returned {status} for {url}: {msg}");
+            bail!("GitHub returned {status} for {}: {}", redact(url), redact(&msg));
         }
-        let value = serde_json::from_str(&text).with_context(|| format!("unexpected answer from {url}"))?;
+        let value = serde_json::from_str(&text).with_context(|| format!("unexpected answer from {}", redact(url)))?;
         Ok(Fetched::Ok(value, link))
     }
 
@@ -500,21 +597,34 @@ impl Api {
     /// One GraphQL request. Returns `Err` with GitHub's messages when the query failed.
     async fn graphql<T: serde::de::DeserializeOwned>(&self, query: &str, variables: serde_json::Value) -> Result<Option<T>> {
         let body = serde_json::json!({ "query": query, "variables": variables });
-        let resp = self
-            .http
-            .post(format!("{API}/graphql"))
-            .bearer_auth(&self.token)
-            .json(&body)
-            .send()
-            .await
-            .context("POST /graphql")?;
+        self.pace().await;
+        let mut waited = 0;
+        let resp = loop {
+            let resp = self
+                .http
+                .post(format!("{API}/graphql"))
+                .bearer_auth(&self.token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| anyhow::anyhow!("POST /graphql: {}", redact(&e.to_string())))?;
+            self.rate.observe(resp.headers());
+            match backoff(resp.status().as_u16(), resp.headers(), &self.rate, Utc::now().timestamp()) {
+                Some(wait) if waited < 2 => {
+                    waited += 1;
+                    tokio::time::sleep(wait).await;
+                }
+                Some(_) => bail!("{}", self.rate_message()),
+                None => break resp,
+            }
+        };
         let status = resp.status().as_u16();
         if status == 401 {
             bail!("GitHub rejected the token (401). Sign in again.");
         }
         let text = resp.text().await.context("POST /graphql")?;
         if !(200..300).contains(&status) {
-            bail!("GitHub returned {status} for the commit history");
+            bail!("GitHub returned {status} for a GraphQL query");
         }
         let r: GqlResponse<T> = serde_json::from_str(&text).context("unexpected answer from /graphql")?;
         if r.data.is_none() && !r.errors.is_empty() {
@@ -558,36 +668,43 @@ impl Api {
         Ok(out)
     }
 
-    /// Commit count, last commit, languages and weekly statistics. `prev` keeps statistics that
-    /// GitHub is still computing.
-    pub async fn details(&self, repo: &Repo, prev: Option<&Details>) -> Result<Details> {
+    /// Commit count, newest commit, languages and CI state of many repositories at once: one GraphQL
+    /// query per [`BATCH`] repositories instead of two REST calls each. Repositories GitHub didn't
+    /// answer for are left out of the map.
+    pub async fn summaries(&self, repos: &[Repo]) -> Result<HashMap<u64, Summary>> {
+        let mut out = HashMap::new();
+        for chunk in repos.chunks(BATCH) {
+            let (query, vars) = summary_query(chunk);
+            let data: Option<serde_json::Map<String, serde_json::Value>> = self.graphql(&query, vars).await?;
+            for (i, repo) in chunk.iter().enumerate() {
+                if let Some(v) = data.as_ref().and_then(|d| d.get(&format!("r{i}"))).filter(|v| !v.is_null()) {
+                    if let Ok(w) = serde_json::from_value::<SRepo>(v.clone()) {
+                        out.insert(repo.id, Summary::from(w));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Weekly statistics (REST only; conditional requests make repeats free), plus `summary` from
+    /// [`Api::summaries`]. `prev` keeps what GitHub is still computing or didn't answer.
+    pub async fn details(&self, repo: &Repo, summary: Option<&Summary>, prev: Option<&Details>) -> Result<Details> {
         let base = format!("{API}/repos/{}", repo.full_name);
-        let commits_url = format!("{base}/commits?per_page=1&sha={}", query_escape(&repo.default_branch));
-        let (langs_url, activity_url, freq_url) = (format!("{base}/languages"), format!("{base}/stats/commit_activity"), format!("{base}/stats/code_frequency"));
-        let (commits, languages, activity, freq) = tokio::join!(
-            self.get::<Vec<WireCommit>>(&commits_url),
-            self.get::<BTreeMap<String, u64>>(&langs_url),
-            self.get::<Vec<Week>>(&activity_url),
-            self.get::<Vec<(i64, i64, i64)>>(&freq_url),
-        );
+        let (activity_url, freq_url) = (format!("{base}/stats/commit_activity"), format!("{base}/stats/code_frequency"));
+        let (activity, freq) = tokio::join!(self.get::<Vec<Week>>(&activity_url), self.get::<Vec<(i64, i64, i64)>>(&freq_url));
 
         let mut d = Details { fetched_at: Some(Utc::now()), seen_push: repo.pushed_at, ..Default::default() };
-        match commits? {
-            Fetched::Ok(list, link) => {
-                let count = link.as_deref().and_then(|l| link_rel(l, "last")).and_then(|u| page_param(&u)).unwrap_or(list.len() as u64);
-                d.commit_count = Some(count);
-                d.last_commit = list.into_iter().next().map(Commit::from);
+        match (summary, prev) {
+            (Some(s), _) => s.apply(&mut d),
+            (None, Some(p)) => {
+                d.commit_count = p.commit_count;
+                d.last_commit = p.last_commit.clone();
+                d.languages = p.languages.clone();
+                d.ci = p.ci.clone();
+                d.empty = p.empty;
             }
-            Fetched::Empty => {
-                d.empty = true;
-                d.commit_count = Some(0);
-            }
-            _ => {}
-        }
-        if let Fetched::Ok(map, _) = languages? {
-            let mut v: Vec<(String, u64)> = map.into_iter().collect();
-            v.sort_by_key(|e| std::cmp::Reverse(e.1));
-            d.languages = v;
+            (None, None) => {}
         }
         match activity? {
             Fetched::Ok(w, _) => d.weekly = w,
@@ -611,16 +728,135 @@ impl Api {
     }
 }
 
-/// Percent-encode a query-string value (branch names may hold `&`, `#`, `+` and more).
-pub fn query_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
+/// Repositories per GraphQL summary query.
+pub const BATCH: usize = 25;
+
+/// What one GraphQL summary says about a repository.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary {
+    pub empty: bool,
+    pub commit_count: Option<u64>,
+    pub last_commit: Option<Commit>,
+    pub languages: Vec<(String, u64)>,
+    pub ci: Option<Ci>,
+}
+
+impl Summary {
+    pub fn apply(&self, d: &mut Details) {
+        d.empty = self.empty;
+        d.commit_count = self.commit_count;
+        d.last_commit = self.last_commit.clone();
+        d.languages = self.languages.clone();
+        d.ci = self.ci.clone();
     }
+}
+
+const SUMMARY_FIELDS: &str = "defaultBranchRef { target { ... on Commit { oid url messageHeadline committedDate \
+author { name user { login } } statusCheckRollup { state } history(first: 0) { totalCount } } } } \
+languages(first: 25, orderBy: {field: SIZE, direction: DESC}) { edges { size node { name } } }";
+
+/// One query for many repositories, aliased r0, r1, ...; their names travel as variables (never
+/// pasted into the query text).
+pub fn summary_query(repos: &[Repo]) -> (String, serde_json::Value) {
+    let mut params = Vec::new();
+    let mut body = String::new();
+    let mut vars = serde_json::Map::new();
+    for (i, r) in repos.iter().enumerate() {
+        params.push(format!("$o{i}: String!, $n{i}: String!"));
+        body.push_str(&format!("r{i}: repository(owner: $o{i}, name: $n{i}) {{ {SUMMARY_FIELDS} }}\n"));
+        vars.insert(format!("o{i}"), r.owner.clone().into());
+        vars.insert(format!("n{i}"), r.name.clone().into());
+    }
+    (format!("query({}) {{\n{body}}}", params.join(", ")), serde_json::Value::Object(vars))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SRepo {
+    default_branch_ref: Option<SRef>,
+    languages: Option<SLangs>,
+}
+
+#[derive(Deserialize)]
+struct SRef {
+    target: Option<STarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct STarget {
+    #[serde(default)]
+    oid: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    message_headline: String,
+    committed_date: Option<DateTime<Utc>>,
+    author: Option<HAuthor>,
+    status_check_rollup: Option<SRollup>,
+    history: Option<SCount>,
+}
+
+#[derive(Deserialize)]
+struct SRollup {
+    state: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SCount {
+    total_count: u64,
+}
+
+#[derive(Deserialize)]
+struct SLangs {
+    edges: Vec<SLangEdge>,
+}
+
+#[derive(Deserialize)]
+struct SLangEdge {
+    size: u64,
+    node: SName,
+}
+
+#[derive(Deserialize)]
+struct SName {
+    name: String,
+}
+
+impl From<SRepo> for Summary {
+    fn from(r: SRepo) -> Self {
+        let languages = r.languages.map(|l| l.edges.into_iter().map(|e| (e.node.name, e.size)).collect()).unwrap_or_default();
+        let mut s = Summary { languages, ..Default::default() };
+        match r.default_branch_ref.and_then(|b| b.target) {
+            None => {
+                s.empty = true;
+                s.commit_count = Some(0);
+            }
+            Some(t) => {
+                s.commit_count = t.history.map(|h| h.total_count);
+                s.ci = t.status_check_rollup.and_then(|r| CiState::parse(&r.state)).map(|state| Ci { state, url: t.url.clone() });
+                let author = t.author.map(|a| a.user.map(|u| u.login).or(a.name).unwrap_or_default()).unwrap_or_default();
+                s.last_commit = Some(Commit { sha: t.oid, title: t.message_headline.trim().to_string(), author, date: t.committed_date, url: t.url });
+            }
+        }
+        s
+    }
+}
+
+/// Mask anything that looks like a GitHub token (ghp_, gho_, ghu_, ghs_, ghr_, github_pat_) in a
+/// text before it's shown or logged.
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"].iter().filter_map(|p| rest.find(p)).min() {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        let len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(tail.len());
+        out.push_str("[token]");
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -633,12 +869,6 @@ pub fn link_rel(link: &str, rel: &str) -> Option<String> {
     })
 }
 
-/// The `page` query parameter of a URL (not `per_page`).
-pub fn page_param(url: &str) -> Option<u64> {
-    let query = url.split_once('?')?.1;
-    query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == "page").and_then(|(_, v)| v.parse().ok()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,9 +877,8 @@ mod tests {
     fn link_header() {
         let l = r#"<https://api.github.com/repositories/1/commits?per_page=1&sha=main&page=2>; rel="next", <https://api.github.com/repositories/1/commits?per_page=1&sha=main&page=1234>; rel="last""#;
         assert_eq!(link_rel(l, "next").as_deref(), Some("https://api.github.com/repositories/1/commits?per_page=1&sha=main&page=2"));
-        assert_eq!(link_rel(l, "last").and_then(|u| page_param(&u)), Some(1234));
+        assert!(link_rel(l, "last").is_some_and(|u| u.ends_with("page=1234")));
         assert_eq!(link_rel(l, "prev"), None);
-        assert_eq!(page_param("https://x/y?per_page=1"), None);
     }
 
     #[test]
@@ -673,12 +902,6 @@ mod tests {
     }
 
     #[test]
-    fn escapes_branch_names() {
-        assert_eq!(query_escape("main"), "main");
-        assert_eq!(query_escape("feature/a&b#c+d e"), "feature/a%26b%23c%2Bd%20e");
-    }
-
-    #[test]
     fn parses_history_page() {
         let json = r#"{"data":{"repository":{"defaultBranchRef":{"target":{"history":{
             "pageInfo":{"hasNextPage":false,"endCursor":"x"},
@@ -695,6 +918,59 @@ mod tests {
         // A branch pointing at a tag or tree has no history field.
         let t: HTarget = serde_json::from_str("{}").unwrap();
         assert!(t.history.is_none());
+    }
+
+    fn repo_named(n: &str) -> Repo {
+        let w = serde_json::json!({"id": 1, "name": n, "full_name": format!("a/{n}"), "owner": {"login": "a"}, "html_url": "h"});
+        Repo::from(serde_json::from_value::<WireRepo>(w).unwrap())
+    }
+
+    #[test]
+    fn summary_batch() {
+        let (q, v) = summary_query(&[repo_named("x"), repo_named("y\" injected { }")]);
+        assert!(q.contains("r0: repository(owner: $o0, name: $n0)") && q.contains("r1:"));
+        assert!(!q.contains("injected"), "names travel as variables, never in the query text");
+        assert_eq!(v["n1"], "y\" injected { }");
+        let s: SRepo = serde_json::from_value(serde_json::json!({
+            "defaultBranchRef": {"target": {"oid": "abc", "url": "u", "messageHeadline": " Fix ", "committedDate": "2026-01-02T00:00:00Z",
+                "author": {"name": "Ann", "user": {"login": "ann"}}, "statusCheckRollup": {"state": "FAILURE"}, "history": {"totalCount": 321}}},
+            "languages": {"edges": [{"size": 900, "node": {"name": "Rust"}}, {"size": 10, "node": {"name": "Shell"}}]}
+        }))
+        .unwrap();
+        let s = Summary::from(s);
+        assert_eq!(s.commit_count, Some(321));
+        assert_eq!(s.ci.as_ref().map(|c| c.state), Some(CiState::Failing));
+        assert_eq!(s.last_commit.as_ref().map(|c| (c.title.as_str(), c.author.as_str())), Some(("Fix", "ann")));
+        assert_eq!(s.languages[0], ("Rust".to_string(), 900));
+        let empty = Summary::from(serde_json::from_value::<SRepo>(serde_json::json!({"defaultBranchRef": null, "languages": {"edges": []}})).unwrap());
+        assert!(empty.empty && empty.commit_count == Some(0) && empty.ci.is_none());
+        let no_ci: SRepo = serde_json::from_value(serde_json::json!({"defaultBranchRef": {"target": {"oid": "a", "statusCheckRollup": null, "history": {"totalCount": 1}}}, "languages": null})).unwrap();
+        assert!(Summary::from(no_ci).ci.is_none());
+    }
+
+    #[test]
+    fn tokens_never_shown() {
+        let fake = ["gh", "p_", "ABCDEF0123456789abcdef0123456789abcd"].concat();
+        assert_eq!(redact(&format!("error: Bearer {fake} refused")), "error: Bearer [token] refused");
+        assert_eq!(redact("github_pat_11AA_bb then ghs_x"), "[token] then [token]");
+        assert_eq!(redact("nothing here"), "nothing here");
+    }
+
+    #[test]
+    fn rate_limit_backoff() {
+        let rate = RateLimit::default();
+        let mut h = HeaderMap::new();
+        assert_eq!(backoff(200, &h, &rate, 0), None);
+        h.insert("retry-after", "7".parse().unwrap());
+        assert_eq!(backoff(403, &h, &rate, 0), Some(std::time::Duration::from_secs(7)));
+        h.insert("retry-after", "3600".parse().unwrap());
+        assert_eq!(backoff(429, &h, &rate, 0), None, "too long: stop and say when it resets");
+        let h = HeaderMap::new();
+        rate.remaining.store(0, Ordering::Relaxed);
+        rate.reset.store(1030, Ordering::Relaxed);
+        assert_eq!(backoff(403, &h, &rate, 1000), Some(std::time::Duration::from_secs(31)));
+        rate.reset.store(9000, Ordering::Relaxed);
+        assert_eq!(backoff(403, &h, &rate, 1000), None);
     }
 
     #[test]

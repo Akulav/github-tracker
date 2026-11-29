@@ -1,152 +1,129 @@
-//! Maintenance radar: how recent each repository's last commit is, so the ones that need you most
-//! stand out.
+//! Maintenance radar: every repository by how long ago it saw a commit, and a ranking by need.
 
 use chrono::Utc;
-use egui::{pos2, vec2, Align2, CornerRadius, Rect, RichText, Sense, Stroke, Ui};
-use egui_phosphor::regular as ph;
+use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Window};
 
 use super::app::App;
-use super::charts::{self, TimelineItem};
+use super::charts;
 use super::derive::RepoInfo;
-use super::overview::{columns, page};
-use super::theme::*;
-use super::widgets::*;
+use super::overview::{mini_row, page};
+use super::theme::Theme;
+use super::widgets::{card, card_head, page_header, tip};
 use crate::backend::stats::{self, Freshness};
 
+/// Horizontal position on a log-like age axis: today at 0, `max_days` at 1.
+pub fn age_x(days: i64, max_days: i64) -> f32 {
+    let d = days.max(0) as f32;
+    ((1.0 + d).ln() / (1.0 + max_days.max(1) as f32).ln()).clamp(0.0, 1.0)
+}
+
 impl App {
-    pub fn maintenance_page(&mut self, ui: &mut Ui) {
+    pub fn maintenance_page(&mut self, t: Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Utc::now();
-        let mut infos = self.infos(self.counted(), now);
-        infos.sort_by(|a, b| b.attention.cmp(&a.attention).then(b.days.cmp(&a.days)));
-        let mut open = None;
-        let mut toggled = false;
-
-        page(ui, "maintenance", |ui| {
-            page_header(ui, "Maintenance", "Maintenance radar", Some("Every repository by how long ago it saw a commit. The further right, the more it needs you."));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                toggled |= toggle(ui, &mut self.settings.include_forks).changed();
-                ui.label(RichText::new("Include forks").font(regular(12.5)).color(MUTED));
-                ui.add_space(12.0);
-                toggled |= toggle(ui, &mut self.settings.include_archived).changed();
-                ui.label(RichText::new("Include archived").font(regular(12.5)).color(MUTED));
-            });
-            ui.add_space(GAP);
-
-            if infos.is_empty() {
-                super::overview::empty_state(ui, self.sync.running);
-                return;
-            }
-
-            // Bucket tiles.
-            let mut counts = [0usize; 6];
-            for r in &infos {
-                counts[r.fresh.index()] += 1;
-            }
-            let shown: Vec<Freshness> = Freshness::ALL.into_iter().filter(|f| *f != Freshness::Unknown || counts[f.index()] > 0).collect();
-            columns(ui, shown.len(), GAP, |ui, i, w| {
-                let f = shown[i];
-                let (rect, _) = ui.allocate_exact_size(vec2(w, 78.0), Sense::hover());
-                let p = ui.painter();
-                let c = freshness_color(f);
-                p.rect_filled(rect, CornerRadius::same(R_LG), SURFACE);
-                p.rect_stroke(rect, CornerRadius::same(R_LG), Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
-                p.rect_filled(Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(4.0, 50.0)), CornerRadius::same(2), c);
-                p.text(rect.min + vec2(28.0, 22.0), Align2::LEFT_CENTER, f.label(), semibold(13.0), c);
-                p.text(rect.min + vec2(28.0, if w >= 160.0 { 50.0 } else { 56.0 }), Align2::LEFT_CENTER, counts[f.index()].to_string(), black(24.0), TEXT);
-                if w >= 160.0 {
-                    p.text(pos2(rect.right() - 12.0, rect.top() + 54.0), Align2::RIGHT_CENTER, f.range(), regular(11.0), FAINT);
-                } else {
-                    p.text(pos2(rect.left() + 28.0, rect.top() + 36.0), Align2::LEFT_CENTER, f.range(), regular(10.5), FAINT);
-                }
-            });
-            vgap(ui);
-
-            // Timeline.
-            full_card(ui, |ui| {
-                card_header(ui, ph::CLOCK_COUNTDOWN, "Time since last commit", "log scale, today on the left · hover a dot for details, click to open", |_| {});
-                let items: Vec<TimelineItem> = infos
-                    .iter()
-                    .filter_map(|r| {
-                        r.days.map(|d| TimelineItem {
-                            id: r.id,
-                            name: r.full_name.clone(),
-                            days: d,
-                            color: if r.archived { FAINT } else { freshness_color(r.fresh) },
-                            note: format!("{}{} open issues", if r.archived { "archived · " } else { "" }, r.open_issues),
-                        })
-                    })
-                    .collect();
-                if let Some(id) = charts::freshness_timeline(ui, &items) {
-                    open = Some(id);
-                }
-            });
-            vgap(ui);
-
-            // Ranked list.
-            full_card(ui, |ui| {
-                card_header(ui, ph::LIST_NUMBERS, "Ranked by need", "attention score: mostly time since the last commit, plus open issues and pull requests", |_| {});
-                for (rank, r) in infos.iter().enumerate() {
-                    if attention_row(ui, rank + 1, r, now) {
-                        open = Some(r.id);
-                    }
-                }
-            });
-        });
-
-        if toggled {
-            self.mark_dirty();
+        let counted: Vec<_> = self.counted().into_iter().cloned().collect();
+        let infos = self.infos(counted.iter(), now);
+        let mut counts = [0usize; 6];
+        for r in &infos {
+            counts[r.fresh.index()] += 1;
         }
-        if let Some(id) = open {
-            self.open_repo(id);
+
+        let mut buckets = div().flex().flex_wrap().gap(px(12.));
+        for f in Freshness::ALL {
+            let c = t.freshness(f);
+            buckets = buckets.child(
+                card(t)
+                    .flex_1()
+                    .min_w(px(140.))
+                    .gap(px(4.))
+                    .p(px(14.))
+                    .child(div().flex().items_center().gap(px(8.)).child(super::widgets::dot(c, 9.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(c).child(f.label())))
+                    .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).child(counts[f.index()].to_string()))
+                    .child(div().text_size(px(11.5)).text_color(t.text3).child(f.range())),
+            );
         }
+
+        // The radar: one dot per repository on a log time axis (today left).
+        let max_days = infos.iter().filter_map(|r| r.days).max().unwrap_or(365).max(30);
+        let mut track = div().relative().h(px(70.)).w_full().rounded(px(10.)).bg(t.surface2);
+        for (i, r) in infos.iter().filter(|r| r.days.is_some()).enumerate() {
+            let x = age_x(r.days.unwrap_or(0), max_days);
+            let y = 10.0 + ((r.id % 5) as f32) * 10.0;
+            let id = r.id;
+            track = track.child(
+                div()
+                    .id(("dot", i))
+                    .absolute()
+                    .left(gpui::relative(x * 0.97))
+                    .top(px(y))
+                    .size(px(10.))
+                    .rounded(px(5.))
+                    .bg(t.freshness(r.fresh))
+                    .cursor_pointer()
+                    .tooltip(tip(vec![r.full_name.clone(), r.days.map(|d| format!("{} since the last commit", stats::short_age(d))).unwrap_or_default()], t.dark))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.open_repo(id);
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut axis = div().relative().h(px(16.)).w_full().text_size(px(11.)).text_color(t.text3);
+        for (days, label) in [(0, "today".to_string()), (7, "a week".into()), (30, "a month".into()), (90, "3 months".into()), (365, "a year".into()), (max_days, stats::short_age(max_days))] {
+            if days > max_days || (days == 365 && max_days < 500) {
+                continue;
+            }
+            axis = axis.child(div().absolute().left(gpui::relative(age_x(days, max_days) * 0.95)).child(label));
+        }
+        let mut ranked: Vec<&RepoInfo> = infos.iter().filter(|r| !r.archived).collect();
+        ranked.sort_by_key(|r| std::cmp::Reverse(r.attention));
+        let mut rank = card(t).child(card_head(t, "#", "Ranked by need", "attention score: mostly time since the last commit, plus open issues"));
+        for (i, r) in ranked.iter().take(30).enumerate() {
+            let sub = format!(
+                "{} · {} open issues{}",
+                r.days.map(|d| format!("{} since the last commit", stats::short_age(d))).unwrap_or_else(|| "no commits".into()),
+                r.open_issues,
+                r.commits.map(|c| format!(" · {}", charts::plural(c, "commit"))).unwrap_or_default()
+            );
+            rank = rank.child(mini_row(t, cx, ("rank", i), r, format!("{}", r.attention), t.freshness(r.fresh), sub));
+        }
+
+        let include_forks = self.settings.include_forks;
+        let include_archived = self.settings.include_archived;
+        let toggles = div()
+            .flex()
+            .gap(px(14.))
+            .text_size(px(12.5))
+            .text_color(t.text2)
+            .child(div().id("forks").cursor_pointer().child(format!("{} Include forks", if include_forks { "☑" } else { "☐" })).on_click(cx.listener(|app, _, _, cx| {
+                app.settings.include_forks = !app.settings.include_forks;
+                app.mark_dirty();
+                cx.notify();
+            })))
+            .child(div().id("archived").cursor_pointer().child(format!("{} Include archived", if include_archived { "☑" } else { "☐" })).on_click(cx.listener(|app, _, _, cx| {
+                app.settings.include_archived = !app.settings.include_archived;
+                app.mark_dirty();
+                cx.notify();
+            })));
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(page_header(t, "Maintenance", "Maintenance radar", Some("Every repository by how long ago it saw a commit. The further right, the more it needs you.".into())))
+            .child(toggles)
+            .child(buckets)
+            .child(card(t).child(card_head(t, "◷", "Time since last commit", "log scale, today on the left · hover a dot for details, click to open")).child(track).child(axis))
+            .child(rank);
+        page(self, "maintenance", content)
     }
 }
 
-fn attention_row(ui: &mut Ui, rank: usize, r: &RepoInfo, now: chrono::DateTime<Utc>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.08);
-    let p = ui.painter();
-    if hover > 0.0 {
-        p.rect_filled(rect, CornerRadius::same(R_MD), with_alpha(egui::Color32::WHITE, (hover * 8.0) as u8));
-    }
-    let c = if r.archived { FAINT } else { freshness_color(r.fresh) };
-    let cy = rect.center().y;
-    p.text(pos2(rect.left() + 22.0, cy), Align2::CENTER_CENTER, rank.to_string(), semibold(12.0), FAINT);
-    p.text(pos2(rect.left() + 44.0, cy - 8.0), Align2::LEFT_CENTER, charts::truncate(&r.full_name, 46), semibold(14.0), TEXT);
-    let reason = match (r.days, r.archived) {
-        (_, true) => "Archived".to_string(),
-        (None, _) => "No commits yet".to_string(),
-        (Some(0), _) => "Committed today".to_string(),
-        (Some(d), _) => format!("No commits for {} day{}", stats::grouped(d as u64), if d == 1 { "" } else { "s" }),
-    };
-    let mut sub = reason;
-    if r.open_issues > 0 {
-        sub.push_str(&format!("  ·  {} open issues/PRs", r.open_issues));
-    }
-    if let Some(t) = r.last {
-        sub.push_str(&format!("  ·  last {}", t.with_timezone(&chrono::Local).format("%b %-d, %Y")));
-    }
-    let _ = now;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // Score bar on the right; it shrinks (and finally goes) when the row is narrow.
-    let bar_w = ((rect.width() - 560.0) * 0.6).clamp(0.0, 160.0);
-    let bar = Rect::from_min_size(pos2(rect.right() - bar_w - 58.0, cy - 4.0), vec2(bar_w, 8.0));
-    if bar_w >= 40.0 {
-        p.rect_filled(bar, CornerRadius::same(255), SURFACE_3);
-        let fw = bar_w * r.attention as f32 / 100.0;
-        if fw > 0.5 {
-            p.rect_filled(Rect::from_min_size(bar.min, vec2(fw.max(8.0), 8.0)), CornerRadius::same(255), c);
-        }
+    #[test]
+    fn age_axis() {
+        assert!(age_x(0, 1000) == 0.0 && age_x(1000, 1000) == 1.0);
+        assert!(age_x(7, 1000) < age_x(30, 1000));
     }
-    let label_right = if bar_w >= 40.0 { bar.left() - 10.0 } else { rect.right() - 58.0 };
-    let label = p.layout_no_wrap(r.fresh.label().to_string(), semibold(12.0), c);
-    let label_left = label_right - label.size().x;
-    p.galley(pos2(label_left, cy - label.size().y / 2.0), label, c);
-    p.text(pos2(rect.right() - 14.0, cy), Align2::RIGHT_CENTER, r.attention.to_string(), bold(15.0), c);
-    // Text on the left stops before the label.
-    let chars = ((label_left - rect.left() - 60.0) / 6.4).max(10.0) as usize;
-    p.text(pos2(rect.left() + 44.0, cy + 10.0), Align2::LEFT_CENTER, charts::truncate(&sub, chars), regular(11.5), MUTED);
-    p.hline(rect.left() + 10.0..=rect.right() - 10.0, rect.bottom(), Stroke::new(1.0_f32, with_alpha(BORDER, 120)));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

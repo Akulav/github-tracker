@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::Sender;
+use futures::channel::mpsc::UnboundedSender;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,20 +38,18 @@ pub enum Event {
     UpdateFailed(String),
 }
 
-/// Sends events to the UI and wakes it up.
+/// Sends events to the UI. The window awaits the other end, so a send wakes it (nothing polls).
 #[derive(Clone)]
 pub struct Bus {
-    tx: Sender<Event>,
-    ctx: egui::Context,
+    tx: UnboundedSender<Event>,
 }
 
 impl Bus {
-    pub fn new(tx: Sender<Event>, ctx: egui::Context) -> Self {
-        Self { tx, ctx }
+    pub fn new(tx: UnboundedSender<Event>) -> Self {
+        Self { tx }
     }
     pub fn send(&self, e: Event) {
-        let _ = self.tx.send(e);
-        self.ctx.request_repaint();
+        let _ = self.tx.unbounded_send(e);
     }
 }
 
@@ -101,6 +99,10 @@ pub fn needs_refresh(repo: &Repo, prev: Option<&Details>, force: bool) -> bool {
     if force || prev.stats_pending {
         return true;
     }
+    // Checks still running: their result comes later without a push.
+    if prev.ci.as_ref().is_some_and(|c| c.state == super::github::CiState::Running) {
+        return true;
+    }
     let age = prev.fetched_at.map(|t| Utc::now() - t).unwrap_or(chrono::Duration::days(999));
     // Something was pushed since, or weekly numbers have shifted by a day.
     prev.seen_push != repo.pushed_at || age > chrono::Duration::hours(20)
@@ -118,10 +120,34 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
         };
         bus.send(Event::Repos { session, repos: repos.clone() });
 
-        let mut todo: Vec<Repo> = repos.into_iter().filter(|r| needs_refresh(r, cached.get(&r.id), force)).collect();
+        // Commit counts, newest commits, languages and CI for every repository: a few batched
+        // GraphQL queries (25 repositories each), so CI turning red shows without a push.
+        let mut errors = Vec::new();
+        let summaries = match api.summaries(&repos).await {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if msg.contains("rate limit") || msg.contains("401") {
+                    return bus.send(Event::SyncFailed { session, error: msg });
+                }
+                errors.push(format!("summaries: {msg}"));
+                HashMap::new()
+            }
+        };
+        let mut todo = Vec::new();
+        for r in repos {
+            if needs_refresh(&r, cached.get(&r.id), force) {
+                todo.push(r);
+            } else if let (Some(prev), Some(s)) = (cached.get(&r.id), summaries.get(&r.id)) {
+                let mut d = prev.clone();
+                s.apply(&mut d);
+                if d.ci != prev.ci || d.commit_count != prev.commit_count || d.last_commit != prev.last_commit {
+                    bus.send(Event::Details { session, id: r.id, details: d });
+                }
+            }
+        }
         let total = todo.len();
         let done = AtomicUsize::new(0);
-        let mut errors = Vec::new();
         bus.send(Event::SyncProgress { session, done: 0, total });
         let mut prev = cached;
 
@@ -136,12 +162,13 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
                 .map(|repo| {
                     let api = api.clone();
                     let p = prev.get(&repo.id).cloned();
+                    let summary = summaries.get(&repo.id).cloned();
                     let (bus, done, cancel) = (&bus, &done, &cancel);
                     async move {
                         if cancel.load(Ordering::Relaxed) {
                             return (repo, Err(anyhow::anyhow!("cancelled")));
                         }
-                        let r = api.details(&repo, p.as_ref()).await;
+                        let r = api.details(&repo, summary.as_ref(), p.as_ref()).await;
                         if round == 0 {
                             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                             bus.send(Event::SyncProgress { session, done: n, total });
@@ -173,6 +200,8 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
                 }
             }
         }
+        let cache = api.cache.clone();
+        let _ = tokio::task::spawn_blocking(move || cache.save()).await;
         bus.send(Event::SyncDone { session, errors });
     });
 }

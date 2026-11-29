@@ -41,6 +41,8 @@ pub struct Settings {
     pub sync_on_start: bool,
     pub sort: SortKey,
     pub sort_desc: bool,
+    /// A notice when a repository's checks turn red.
+    pub ci_alerts: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +55,7 @@ impl Default for Settings {
             sync_on_start: true,
             sort: SortKey::LastCommit,
             sort_desc: true,
+            ci_alerts: true,
         }
     }
 }

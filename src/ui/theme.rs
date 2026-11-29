@@ -1,76 +1,116 @@
-//! Colors, fonts and the global egui style. The look follows Akulav's newer apps (Hyve, Lumen): a deep blue-black
-//! backdrop with soft glows and glass panels with hairline borders, with a commit-green accent.
+//! Colours and type. The tokens are AutoNode / AkulavBox's (light and dark, following the system), with the
+//! tracker's own accent: commit green, and the blue → indigo brand gradient for primary actions.
 
-use std::sync::Arc;
+use gpui::{hsla, rgb, rgba, Hsla, Rgba, WindowAppearance};
 
-use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Rect, Shadow, Stroke, Visuals};
-
+use crate::backend::github::CiState;
 use crate::backend::stats::Freshness;
 
-pub const BG: Color32 = Color32::from_rgb(32, 32, 32);
-pub const SURFACE: Color32 = Color32::from_rgb(43, 43, 43);
-pub const SURFACE_2: Color32 = Color32::from_rgb(45, 45, 45);
-pub const SURFACE_3: Color32 = Color32::from_rgb(56, 56, 56);
-pub const BORDER: Color32 = Color32::from_rgb(58, 58, 58);
-pub const BORDER_HI: Color32 = Color32::from_rgb(76, 76, 76);
-/// Cards and panels: a flat layer one step above the window (Windows 11's card fill, no blur).
-pub const GLASS: Color32 = SURFACE;
-pub const GLASS_BORDER: Color32 = BORDER;
-pub const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
-pub const MUTED: Color32 = Color32::from_rgb(207, 207, 207);
-pub const FAINT: Color32 = Color32::from_rgb(157, 157, 157);
-pub const ACCENT: Color32 = Color32::from_rgb(96, 205, 255);
-pub const ACCENT_HI: Color32 = Color32::from_rgb(153, 235, 255);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(0, 0, 0);
-pub const GREEN: Color32 = Color32::from_rgb(108, 203, 95);
-pub const ACCENT_LO: Color32 = Color32::from_rgb(0, 120, 212);
-pub const GOLD: Color32 = Color32::from_rgb(252, 225, 0);
-pub const RED: Color32 = Color32::from_rgb(255, 153, 164);
-pub const BLUE: Color32 = Color32::from_rgb(96, 205, 255);
-pub const PURPLE: Color32 = Color32::from_rgb(167, 139, 250);
-pub const ORANGE: Color32 = Color32::from_rgb(251, 146, 60);
-
-pub const R_SM: u8 = 4;
-pub const R_MD: u8 = 4;
-pub const R_LG: u8 = 8;
-/// Gap between the window edge, the sidebar and the content.
-pub const WINDOW_GAP: f32 = 14.0;
-
-/// A card: the layer fill, a hairline border, 8 px corners.
-pub fn glass_frame() -> Frame {
-    Frame::new().fill(GLASS).stroke(Stroke::new(1.0_f32, GLASS_BORDER)).corner_radius(CornerRadius::same(R_LG))
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub dark: bool,
+    pub bg: Rgba,
+    pub surface: Rgba,
+    pub surface2: Rgba,
+    pub surface3: Rgba,
+    pub line: Rgba,
+    pub line2: Rgba,
+    pub text: Rgba,
+    pub text2: Rgba,
+    pub text3: Rgba,
+    pub accent: Rgba,
+    pub accent_soft: Rgba,
+    pub brand_a: Rgba,
+    pub brand_b: Rgba,
+    pub good: Rgba,
+    pub warn: Rgba,
+    pub bad: Rgba,
+    pub info: Rgba,
 }
 
-/// The window background: Windows 11's flat dark base.
-pub fn paint_backdrop(ctx: &egui::Context) {
-    let r: Rect = ctx.screen_rect();
-    ctx.layer_painter(egui::LayerId::background()).rect_filled(r, CornerRadius::ZERO, BG);
-}
+impl Theme {
+    pub fn for_appearance(a: WindowAppearance) -> Theme {
+        if matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark) {
+            Theme {
+                dark: true,
+                bg: rgb(0x0a0c11),
+                surface: rgb(0x13161d),
+                surface2: rgb(0x1b1f28),
+                surface3: rgb(0x262b36),
+                line: rgba(0xffffff14),
+                line2: rgba(0xffffff26),
+                text: rgb(0xf2f4f8),
+                text2: rgb(0xc3c8d3),
+                text3: rgb(0x868d9c),
+                accent: rgb(0x34d399),
+                accent_soft: rgba(0x34d39926),
+                brand_a: rgb(0x3a8dff),
+                brand_b: rgb(0x5e5ce6),
+                good: rgb(0x30d158),
+                warn: rgb(0xffb340),
+                bad: rgb(0xff6961),
+                info: rgb(0x5b9dff),
+            }
+        } else {
+            Theme {
+                dark: false,
+                bg: rgb(0xf4f6fa),
+                surface: rgb(0xffffff),
+                surface2: rgb(0xf0f2f7),
+                surface3: rgb(0xe5e8ef),
+                line: rgba(0x141e3c14),
+                line2: rgba(0x141e3c26),
+                text: rgb(0x141821),
+                text2: rgb(0x4b5261),
+                text3: rgb(0x7d8494),
+                accent: rgb(0x0e9f6e),
+                accent_soft: rgba(0x0e9f6e1f),
+                brand_a: rgb(0x3a8dff),
+                brand_b: rgb(0x5e5ce6),
+                good: rgb(0x1f9d3e),
+                warn: rgb(0xb25e00),
+                bad: rgb(0xd70015),
+                info: rgb(0x2d6fe8),
+            }
+        }
+    }
 
-pub fn freshness_color(f: Freshness) -> Color32 {
-    match f {
-        Freshness::Active => Color32::from_rgb(52, 211, 153),
-        Freshness::Recent => Color32::from_rgb(45, 190, 210),
-        Freshness::Cooling => Color32::from_rgb(250, 204, 21),
-        Freshness::Stale => ORANGE,
-        Freshness::Dormant => Color32::from_rgb(248, 113, 113),
-        Freshness::Unknown => FAINT,
+    pub fn freshness(&self, f: Freshness) -> Rgba {
+        match f {
+            Freshness::Active => self.good,
+            Freshness::Recent => rgb(0x2dbed2),
+            Freshness::Cooling => rgb(0xe0b400),
+            Freshness::Stale => rgb(0xf38a3c),
+            Freshness::Dormant => self.bad,
+            Freshness::Unknown => self.text3,
+        }
+    }
+
+    pub fn ci(&self, s: CiState) -> Rgba {
+        match s {
+            CiState::Passing => self.good,
+            CiState::Failing => self.bad,
+            CiState::Running => self.warn,
+        }
+    }
+
+    /// GitHub-style contribution levels 0-4.
+    pub fn heat(&self, level: u8) -> Rgba {
+        let (r, g, b) = (0x34, 0xd3, 0x99);
+        let a = [0.0, 0.28, 0.5, 0.75, 1.0][level.min(4) as usize];
+        if level == 0 {
+            return self.surface3;
+        }
+        Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
     }
 }
 
-/// GitHub-style contribution levels.
-pub fn heat_color(level: u8) -> Color32 {
-    match level {
-        0 => Color32::from_rgb(52, 52, 52),
-        1 => Color32::from_rgb(14, 68, 52),
-        2 => Color32::from_rgb(6, 112, 80),
-        3 => Color32::from_rgb(16, 165, 115),
-        _ => Color32::from_rgb(70, 225, 165),
-    }
-}
+/// Bundled (Inter) on every system; on Windows the system's Segoe UI Variable first.
+pub const FONT: &str = if cfg!(windows) { "Segoe UI Variable Text" } else { "Inter" };
+pub const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else { "DejaVu Sans Mono" };
 
-/// Colors GitHub uses for common languages; others get a stable hue from their name.
-pub fn language_color(name: &str) -> Color32 {
+/// Colours GitHub uses for common languages; others get a stable hue from their name.
+pub fn language_color(name: &str) -> Hsla {
     let hex = match name {
         "Rust" => 0xdea584,
         "TypeScript" => 0x3178c6,
@@ -127,140 +167,8 @@ pub fn language_color(name: &str) -> Color32 {
         "Meson" => 0x007800,
         _ => {
             let h = name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-            let c = egui::ecolor::Hsva::new((h % 360) as f32 / 360.0, 0.55, 0.85, 1.0);
-            return c.into();
+            return hsla((h % 360) as f32 / 360.0, 0.55, 0.6, 1.0);
         }
     };
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
-pub fn with_alpha(c: Color32, a: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
-}
-
-pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
-}
-
-pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
-}
-pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("bold".into()))
-}
-pub fn black(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("black".into()))
-}
-pub fn regular(size: f32) -> FontId {
-    FontId::proportional(size)
-}
-pub fn mono(size: f32) -> FontId {
-    FontId::monospace(size)
-}
-
-/// A font from the Windows fonts folder (Segoe UI has no Private Use Area glyphs, so the icons stay visible).
-fn system_font(file: &str) -> Option<Vec<u8>> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    std::fs::read(std::path::Path::new(&windir).join("Fonts").join(file)).ok()
-}
-
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
-    };
-    // Windows 11's UI font, read from Windows (it can't be shipped); the bundled Inter everywhere else.
-    let pick = |system: &str, bundled: &'static [u8]| match system_font(system) {
-        Some(bytes) => FontData::from_owned(bytes),
-        None => FontData::from_static(bundled),
-    };
-    fonts.font_data.insert("inter".to_owned(), Arc::new(pick("segoeui.ttf", include_bytes!("../../assets/fonts/Inter-Regular.otf"))));
-    fonts.font_data.insert("inter-semibold".to_owned(), Arc::new(pick("seguisb.ttf", include_bytes!("../../assets/fonts/Inter-SemiBold.otf"))));
-    fonts.font_data.insert("inter-bold".to_owned(), Arc::new(pick("segoeuib.ttf", include_bytes!("../../assets/fonts/Inter-Bold.otf"))));
-    fonts.font_data.insert("inter-black".to_owned(), Arc::new(pick("seguisb.ttf", include_bytes!("../../assets/fonts/Inter-ExtraBold.otf"))));
-    add(&mut fonts, "mono", include_bytes!("../../assets/fonts/DejaVuSansMono.ttf"));
-
-    // Phosphor icons register into Proportional; copy that fallback chain to every family. The
-    // bundled Inter files have their Private Use Area glyphs stripped so they don't shadow icons.
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    let fallbacks: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let others: Vec<String> = fallbacks.into_iter().filter(|f| !f.starts_with("inter")).collect();
-    let family = |primary: &str| {
-        let mut v = vec![primary.to_string()];
-        v.extend(others.iter().cloned());
-        v
-    };
-    fonts.families.insert(FontFamily::Proportional, family("inter"));
-    fonts.families.insert(FontFamily::Name("semibold".into()), family("inter-semibold"));
-    fonts.families.insert(FontFamily::Name("bold".into()), family("inter-bold"));
-    fonts.families.insert(FontFamily::Name("black".into()), family("inter-black"));
-    fonts.families.insert(FontFamily::Monospace, family("mono"));
-    ctx.set_fonts(fonts);
-}
-
-pub fn apply_style(ctx: &egui::Context) {
-    ctx.style_mut(|style| {
-        let mut v = Visuals::dark();
-        v.override_text_color = None;
-        v.panel_fill = BG;
-        v.window_fill = SURFACE;
-        v.extreme_bg_color = Color32::from_rgb(28, 28, 28); // text fields, like Windows 11's text boxes
-        v.faint_bg_color = SURFACE_2;
-        v.code_bg_color = SURFACE_2;
-        v.window_stroke = Stroke::new(1.0_f32, BORDER);
-        v.window_corner_radius = CornerRadius::same(R_LG);
-        v.menu_corner_radius = CornerRadius::same(R_MD);
-        v.window_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(90) };
-        v.popup_shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(80) };
-        v.selection.bg_fill = ACCENT_LO;
-        v.selection.stroke = Stroke::new(1.0_f32, ACCENT); // also the focused text field border
-        v.hyperlink_color = ACCENT_HI;
-        v.text_cursor.stroke = Stroke::new(2.0_f32, ACCENT_HI);
-
-        let r = CornerRadius::same(R_MD);
-        let w = &mut v.widgets;
-        w.noninteractive.bg_fill = SURFACE_2;
-        w.noninteractive.weak_bg_fill = SURFACE_2;
-        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        w.noninteractive.corner_radius = r;
-
-        w.inactive.bg_fill = SURFACE_2;
-        w.inactive.weak_bg_fill = SURFACE_2;
-        w.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_HI);
-        w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-        w.inactive.corner_radius = r;
-
-        w.hovered.bg_fill = SURFACE_3;
-        w.hovered.weak_bg_fill = SURFACE_3;
-        w.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_HI);
-        w.hovered.fg_stroke = Stroke::new(1.5_f32, TEXT);
-        w.hovered.corner_radius = r;
-        w.hovered.expansion = 0.0;
-
-        w.active.bg_fill = ACCENT_LO;
-        w.active.weak_bg_fill = SURFACE_3;
-        w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-        w.active.fg_stroke = Stroke::new(1.5_f32, TEXT);
-        w.active.corner_radius = r;
-        w.active.expansion = 0.0;
-
-        w.open = w.hovered;
-        style.visuals = v;
-
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style.spacing.interact_size.y = 30.0;
-        style.spacing.window_margin = Margin::same(16);
-        style.spacing.scroll.bar_width = 6.0;
-        style.spacing.scroll.floating = true;
-
-        use egui::TextStyle::*;
-        style.text_styles = [(Small, regular(11.5)), (Body, regular(14.0)), (Button, semibold(13.5)), (Heading, semibold(24.0)), (Monospace, mono(12.5))].into();
-    });
+    rgb(hex).into()
 }
