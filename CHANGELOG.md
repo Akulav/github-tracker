@@ -6,6 +6,9 @@ All notable changes to Akulav Tracker are documented here. The format follows
 
 ## [2.0.0] - 2026-11-29
 
+### Fixed
+- Builds on Linux: a newer `libc` dropped a constant that GPUI's archive code (`xattr` 0.2) still uses, so the lockfile pins `libc` 0.2.189 (and `mio` 1.2.0, which accepts it).
+
 ### Changed
 - **A new window, drawn with GPUI** (Zed's GPU-accelerated UI) instead of egui. The system's own title bar with
   full-size Windows 11 minimise / maximise / close buttons and snap layouts. It follows your system's light or dark
