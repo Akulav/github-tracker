@@ -1,8 +1,8 @@
 //! Charts: the contribution calendar, weekly bars, sparklines, stacked language bars, code frequency and the
-//! lines-of-code curve. Bars and cells are elements (each with its own tooltip); the curve is painted.
+//! lines-of-code growth chart. Bars and cells are elements (each with its own tooltip); the curve is painted.
 
 use chrono::{DateTime, TimeZone, Utc};
-use gpui::{canvas, div, point, prelude::*, px, Bounds, Div, Hsla, PathBuilder, Pixels, Rgba};
+use gpui::{canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, Bounds, Div, Hsla, PathBuilder, Pixels, Rgba};
 
 use super::theme::Theme;
 use super::widgets::tip;
@@ -157,49 +157,122 @@ pub fn code_frequency(t: Theme, id: &'static str, weeks: &[(i64, i64, i64)], hei
     }))
 }
 
-/// A painted line with the area under it (lines of code after each commit, oldest left).
-pub fn line_chart(t: Theme, values: Vec<f32>, height: f32, color: Rgba) -> impl IntoElement {
-    let (line, area, base) = (color, { let mut c = color; c.a = 0.16; c }, t.line);
-    canvas(
+/// A round step for `ticks` gridlines over `0..=max` (1, 2, 2.5 or 5 × 10ⁿ, at least 1), and how many
+/// steps reach `max`.
+pub fn nice_ticks(max: f64, ticks: usize) -> (f64, usize) {
+    let raw = (max / ticks.max(1) as f64).max(1.0);
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0].into_iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    (step, ((max / step).ceil() as usize).max(1))
+}
+
+/// Lines of code over time: a line over a soft area on a real time axis that starts at zero, with
+/// gridlines, labelled axes and a tooltip per slice of time. `points` are (unix time, lines), oldest
+/// first. The plot grows to fill its parent's height, never under `min_height`.
+pub fn growth_chart(t: Theme, id: &'static str, points: &[(i64, i64)], min_height: f32) -> Div {
+    let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) else {
+        return div();
+    };
+    let (t0, t1) = (first.0, last.0.max(first.0 + 1));
+    let top = points.iter().map(|p| p.1).max().unwrap_or(0).max(1);
+    let (step, ticks) = nice_ticks(top as f64, 4);
+    let ymax = step * ticks as f64;
+    let xy: Vec<(f32, f32)> = points.iter().map(|(ts, v)| (((ts - t0) as f64 / (t1 - t0) as f64) as f32, (*v as f64 / ymax) as f32)).collect();
+
+    let (stroke_c, grid, base) = (t.accent, t.line, t.line2);
+    let (mut soft, mut clear) = (t.accent, t.accent);
+    soft.a = if t.dark { 0.30 } else { 0.24 };
+    clear.a = 0.0;
+    let dot_ring = t.surface;
+    let plot = canvas(
         move |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window, _| {
-            let n = values.len();
-            if n < 2 {
-                return;
+        move |b: Bounds<Pixels>, _, window, _| {
+            let (x0, y0, w, h) = (b.origin.x, b.origin.y, b.size.width, b.size.height);
+            let at = |(fx, fy): (f32, f32)| point(x0 + w * fx, y0 + h * (1.0 - fy));
+            for k in 0..=ticks {
+                let y = (y0 + h * (k as f32 / ticks as f32)).floor() + px(0.5);
+                let mut g = PathBuilder::stroke(px(1.));
+                g.move_to(point(x0, y));
+                g.line_to(point(x0 + w, y));
+                if let Ok(p) = g.build() {
+                    window.paint_path(p, if k == ticks { base } else { grid });
+                }
             }
-            let (min, max) = values.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-            let span = (max - min).max(1.0);
-            let (x0, y0) = (bounds.origin.x, bounds.origin.y);
-            let (w, h) = (bounds.size.width, bounds.size.height - px(4.));
-            let pt = |i: usize, v: f32| point(x0 + w * (i as f32 / (n - 1) as f32), y0 + px(2.) + h * (1.0 - (v - min) / span));
-            let mut fill = PathBuilder::fill();
-            fill.move_to(point(x0, y0 + bounds.size.height));
-            for (i, v) in values.iter().enumerate() {
-                fill.line_to(pt(i, *v));
+            if xy.len() >= 2 {
+                let mut fill = PathBuilder::fill();
+                fill.move_to(point(x0 + w * xy[0].0, y0 + h));
+                for p in &xy {
+                    fill.line_to(at(*p));
+                }
+                fill.line_to(point(x0 + w * xy[xy.len() - 1].0, y0 + h));
+                fill.close();
+                if let Ok(p) = fill.build() {
+                    window.paint_path(p, linear_gradient(180., linear_color_stop(soft, 0.), linear_color_stop(clear, 1.)));
+                }
+                let mut line = PathBuilder::stroke(px(2.));
+                line.move_to(at(xy[0]));
+                for p in &xy[1..] {
+                    line.line_to(at(*p));
+                }
+                if let Ok(p) = line.build() {
+                    window.paint_path(p, stroke_c);
+                }
             }
-            fill.line_to(point(x0 + w, y0 + bounds.size.height));
-            fill.close();
-            if let Ok(p) = fill.build() {
-                window.paint_path(p, area);
-            }
-            let mut stroke = PathBuilder::stroke(px(2.));
-            stroke.move_to(pt(0, values[0]));
-            for (i, v) in values.iter().enumerate().skip(1) {
-                stroke.line_to(pt(i, *v));
-            }
-            if let Ok(p) = stroke.build() {
-                window.paint_path(p, line);
-            }
-            let mut axis = PathBuilder::stroke(px(1.));
-            axis.move_to(point(x0, y0 + bounds.size.height - px(0.5)));
-            axis.line_to(point(x0 + w, y0 + bounds.size.height - px(0.5)));
-            if let Ok(p) = axis.build() {
-                window.paint_path(p, base);
+            // The newest value, marked.
+            let end = at(xy[xy.len() - 1]);
+            for (r, c) in [(px(5.), dot_ring), (px(3.5), stroke_c)] {
+                window.paint_quad(gpui::fill(Bounds::centered_at(end, gpui::size(r * 2., r * 2.)), c).corner_radii(r));
             }
         },
     )
-    .w_full()
-    .h(px(height))
+    .absolute()
+    .size_full();
+
+    // Hover: equal slices of time, each showing the size at its end.
+    let slices = points.len().clamp(1, 96);
+    let span = (t1 - t0) as f64;
+    let band = t.line;
+    let mut j = 0;
+    let hover = div().absolute().size_full().flex().children((0..slices).map(|i| {
+        let end = t0 + (span * (i + 1) as f64 / slices as f64).round() as i64;
+        while j + 1 < points.len() && points[j + 1].0 <= end {
+            j += 1;
+        }
+        let (ts, v) = points[j];
+        let date = Utc.timestamp_opt(ts, 0).single().map(|d| d.format("%b %-d, %Y").to_string()).unwrap_or_default();
+        div().id((id, i)).flex_1().h_full().hover(move |s| s.bg(band)).tooltip(tip(vec![plural(v as u64, "line"), date], t.dark))
+    }));
+
+    const AXIS: f32 = 46.;
+    let y_labels = div().relative().w(px(AXIS)).flex_none().text_size(px(11.)).text_color(t.text3).children((0..=ticks).map(|k| {
+        let v = (step * (ticks - k) as f64) as u64;
+        div()
+            .absolute()
+            .right(px(8.))
+            .top(gpui::relative(k as f32 / ticks as f32))
+            .mt(px(-7.5))
+            .child(stats::compact(v))
+    }));
+    let long = t1 - t0 > 120 * 86400;
+    let fmt = |ts: i64| Utc.timestamp_opt(ts, 0).single().map(|d| d.format(if long { "%b %Y" } else { "%b %-d" }).to_string()).unwrap_or_default();
+    let x_labels = div()
+        .flex()
+        .justify_between()
+        .pl(px(AXIS))
+        .text_size(px(11.))
+        .text_color(t.text3)
+        .child(fmt(t0))
+        .child(fmt(t0 + (t1 - t0) / 2))
+        .child(fmt(t1));
+
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .pt(px(8.))
+        .child(div().flex_1().min_h(px(min_height)).flex().child(y_labels).child(div().relative().flex_1().child(plot).child(hover)))
+        .child(x_labels)
 }
 
 #[cfg(test)]
@@ -216,5 +289,8 @@ mod tests {
         assert_eq!(heat_level(10, 10), 4);
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(plural(1, "commit"), "1 commit");
+        assert_eq!(nice_ticks(4100., 4), (2000., 3));
+        assert_eq!(nice_ticks(1., 4), (1., 1));
+        assert_eq!(nice_ticks(9_000., 4), (2500., 4));
     }
 }

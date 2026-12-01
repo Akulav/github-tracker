@@ -1,6 +1,6 @@
 //! One repository: key numbers, CI, activity, code over time, languages and its recent commits.
 
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, Window};
 
 use super::app::{App, Loadable, ToastKind};
@@ -144,7 +144,22 @@ impl App {
     }
 
     fn evolution_card(&mut self, id: u64, details: &Details, t: Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let c = card(t).child(card_head(t, "↗", "Lines of code over time", "after each commit on the default branch"));
+        let c = card(t).flex_1().child(card_head(t, "↗", "Lines of code over time", "the default branch, from its first commit"));
+        let history = match self.commit_history.get(&id) {
+            Some(Loadable::Ready(h)) => Some(h),
+            _ => None,
+        };
+        if let Some(g) = stats::growth(&details.code_frequency, history, Utc::now().timestamp()) {
+            let (first, last) = (g.points[0], g.points[g.points.len() - 1]);
+            let since = Utc.timestamp_opt(first.0, 0).single().map(|d| d.format("%b %Y").to_string()).unwrap_or_default();
+            let what = match g.commits {
+                Some(n) if g.partial => format!("newest {} commits only", stats::grouped(n as u64)),
+                Some(n) => format!("{} commits since {since}", stats::grouped(n as u64)),
+                None => format!("weekly since {since}"),
+            };
+            let size = if g.absolute { format!("{} lines now", stats::grouped(last.1 as u64)) } else { format!("{} lines (relative)", signed(last.1 - first.1)) };
+            return c.child(charts::growth_chart(t, "growth", &g.points, 170.)).child(div().text_size(px(12.)).text_color(t.text3).child(format!("{what} · {size}")));
+        }
         match self.commit_history.get(&id) {
             None | Some(Loadable::Loading) => c.child(div().text_color(t.text3).child("Reading the commit history…")),
             Some(Loadable::Failed(e)) => c.child(div().text_size(px(12.5)).text_color(t.bad).child(e.clone())).child(
@@ -153,20 +168,7 @@ impl App {
                     cx.notify();
                 })),
             ),
-            Some(Loadable::Ready(h)) if h.commits.len() < 2 => c.child(div().text_color(t.text3).child("Not enough history to draw.")),
-            Some(Loadable::Ready(h)) => {
-                let (totals, absolute) = stats::line_totals(h, details.net_lines());
-                let values: Vec<f32> = totals.iter().rev().map(|v| *v as f32).collect();
-                let (now_v, first_v) = (totals.first().copied().unwrap_or(0), totals.last().copied().unwrap_or(0));
-                let note = format!(
-                    "{} commits{} · {} {}",
-                    h.commits.len(),
-                    if h.complete { "" } else { " (newest)" },
-                    signed(now_v - first_v),
-                    if absolute { "lines" } else { "lines (relative)" }
-                );
-                c.child(charts::line_chart(t, values, 150., t.accent)).child(div().text_size(px(12.)).text_color(t.text3).child(note))
-            }
+            Some(Loadable::Ready(_)) => c.child(div().text_color(t.text3).child("Not enough history to draw.")),
         }
     }
 

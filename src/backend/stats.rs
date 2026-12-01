@@ -201,6 +201,43 @@ pub fn line_totals(history: &History, current: Option<u64>) -> (Vec<i64>, bool) 
     (totals, absolute)
 }
 
+/// Lines of code over time, for the growth chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Growth {
+    /// (unix time, lines), oldest first.
+    pub points: Vec<(i64, i64)>,
+    /// Drawn per commit (how many), or `None` when drawn per week from GitHub's code frequency.
+    pub commits: Option<usize>,
+    /// Only the newest commits were read and no weekly statistics were available.
+    pub partial: bool,
+    /// The line counts are real totals (not relative to the oldest commit read).
+    pub absolute: bool,
+}
+
+/// The fullest lines-of-code series available: the commit history when it reaches the first commit,
+/// else GitHub's weekly code frequency (always the whole history), else the newest commits read.
+pub fn growth(freq: &[(i64, i64, i64)], history: Option<&History>, now: i64) -> Option<Growth> {
+    let per_commit = |h: &History, current: Option<u64>| {
+        let (totals, absolute) = line_totals(h, current);
+        let mut points: Vec<(i64, i64)> = h.commits.iter().zip(totals).filter_map(|(c, v)| c.date.map(|d| (d.timestamp(), v.max(0)))).collect();
+        points.reverse();
+        (points.len() >= 2).then_some(Growth { points, commits: Some(h.commits.len()), partial: !h.complete, absolute })
+    };
+    if let Some(g) = history.filter(|h| h.complete).and_then(|h| per_commit(h, None)) {
+        return Some(g);
+    }
+    if !freq.is_empty() {
+        let mut points = vec![(freq[0].0, 0)];
+        let mut total = 0i64;
+        for (week, add, del) in freq {
+            total = (total + add + del).max(0);
+            points.push(((week + 7 * 86400).min(now.max(*week)), total));
+        }
+        return Some(Growth { points, commits: None, partial: false, absolute: true });
+    }
+    history.and_then(|h| per_commit(h, None))
+}
+
 /// "just now", "5 minutes ago", "3 days ago", "2 months ago", "4 years ago".
 pub fn ago(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let s = (now - t).num_seconds().max(0);
@@ -355,6 +392,38 @@ mod tests {
         h.complete = false;
         assert_eq!(line_totals(&h, Some(5000)), (vec![5000, 4994, 4994], true));
         assert_eq!(line_totals(&h, None), (vec![106, 100, 100], false));
+    }
+
+    #[test]
+    fn growth_prefers_the_fullest_history() {
+        use crate::backend::github::CommitStat;
+        let c = |add: u64, day: u32| CommitStat {
+            sha: String::new(),
+            title: String::new(),
+            author: String::new(),
+            date: Some(at(&format!("2026-01-{day:02}T00:00:00Z"))),
+            additions: add,
+            deletions: 0,
+            merge: false,
+            url: String::new(),
+        };
+        let week = 7 * 86400;
+        let freq = [(0, 100, -10), (week, 50, -200), (2 * week, 30, 0)];
+        // Truncated history: the weekly numbers win (whole history, from zero, never below zero).
+        let partial = History { commits: vec![c(5, 3), c(7, 2)], complete: false, seen_push: None };
+        let g = growth(&freq, Some(&partial), 10 * week).unwrap();
+        assert_eq!(g.points, vec![(0, 0), (week, 90), (2 * week, 0), (3 * week, 30)]);
+        assert_eq!((g.commits, g.partial), (None, false));
+        // Complete history: per commit, oldest first.
+        let full = History { complete: true, ..partial.clone() };
+        let g = growth(&freq, Some(&full), 10 * week).unwrap();
+        assert_eq!(g.points.iter().map(|p| p.1).collect::<Vec<_>>(), vec![7, 12]);
+        assert_eq!(g.commits, Some(2));
+        // Nothing weekly: the newest commits, marked partial.
+        assert!(growth(&[], Some(&partial), 0).unwrap().partial);
+        assert_eq!(growth(&[], None, 0), None);
+        // The last week ends now, not in the future.
+        assert_eq!(growth(&freq, None, 2 * week + 3).unwrap().points.last().unwrap().0, 2 * week + 3);
     }
 
     #[test]

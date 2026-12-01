@@ -4,6 +4,17 @@ All notable changes to Akulav Tracker are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Older versions are described on the
 [releases page](https://github.com/Akulav/github-tracker/releases).
 
+## [Unreleased]
+
+### Changed
+- **Lines of code over time, redrawn.** A real time axis (dates under it) that starts at zero, round gridlines with
+  line counts, a soft gradient under the line, the latest size marked, and a tooltip with the size and date wherever
+  you point. The card now fills its row instead of leaving a gap beside the Languages card.
+
+### Fixed
+- The chart covers the whole history: past 1,000 commits it is drawn from GitHub's weekly code frequency instead of
+  stopping at the newest commits read.
+
 ## [2.0.0] - 2026-11-29
 
 ### Fixed
