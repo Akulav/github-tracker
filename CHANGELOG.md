@@ -4,7 +4,7 @@ All notable changes to Akulav Tracker are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Older versions are described on the
 [releases page](https://github.com/Akulav/github-tracker/releases).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-03
 
 ### Changed
 - **Lines of code over time, redrawn.** A real time axis (dates under it) that starts at zero, round gridlines with
