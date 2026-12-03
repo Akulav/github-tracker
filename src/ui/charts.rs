@@ -5,7 +5,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use gpui::{canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, Bounds, Div, Hsla, PathBuilder, Pixels, Rgba};
 
 use super::theme::Theme;
-use super::widgets::tip;
+use super::widgets::{figure, tip};
 use crate::backend::stats;
 
 pub fn week_label(ts: i64) -> String {
@@ -42,13 +42,20 @@ pub fn truncate(s: &str, n: usize) -> String {
     out
 }
 
-/// GitHub-style contribution calendar: 52 week columns × 7 day rows.
-pub fn heatmap(t: Theme, id: &'static str, first_week: i64, daily: &[u32], now: DateTime<Utc>) -> Div {
+const CELL: f32 = 11.;
+const GAP: f32 = 3.;
+const DAY_AXIS: f32 = 30.;
+
+/// GitHub-style contribution calendar: 52 week columns × 7 day rows, with month and weekday labels.
+/// With `bars`, a bar per week (that tall) sits over its column, its count on hover and the
+/// busiest week's count on the axis.
+pub fn heatmap(t: Theme, id: &'static str, first_week: i64, daily: &[u32], now: DateTime<Utc>, bars: Option<f32>) -> Div {
     let max = daily.iter().copied().max().unwrap_or(0);
     let today = ((now.timestamp() - first_week) / 86400) as usize;
-    let mut cols = div().flex().gap(px(3.));
+    let col_w = CELL + GAP;
+    let mut cols = div().flex().gap(px(GAP));
     for w in 0..stats::WEEKS {
-        let mut col = div().flex().flex_col().gap(px(3.));
+        let mut col = div().flex().flex_col().gap(px(GAP));
         for d in 0..7 {
             let i = w * 7 + d;
             let v = daily.get(i).copied().unwrap_or(0);
@@ -58,7 +65,7 @@ pub fn heatmap(t: Theme, id: &'static str, first_week: i64, daily: &[u32], now: 
             col = col.child(
                 div()
                     .id((id, i))
-                    .size(px(11.))
+                    .size(px(CELL))
                     .rounded(px(2.5))
                     .bg(if future { t.bg } else { t.heat(heat_level(v, max)) })
                     .when(!future, |c| c.tooltip(tip(vec![plural(v as u64, "commit"), label], t.dark))),
@@ -66,16 +73,90 @@ pub fn heatmap(t: Theme, id: &'static str, first_week: i64, daily: &[u32], now: 
         }
         cols = cols.child(col);
     }
-    let legend = div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(11.))
-        .text_color(t.text3)
+    let small = |d: Div| d.text_size(px(10.5)).text_color(t.text3);
+
+    // Month names over the week a month starts in.
+    let mut months = small(div().relative().h(px(14.)).ml(px(DAY_AXIS)));
+    let mut last_month = None;
+    for w in 0..stats::WEEKS {
+        let Some(d) = Utc.timestamp_opt(first_week + w as i64 * 604800, 0).single() else { continue };
+        let m = d.format("%b").to_string();
+        // Skip a partial first month whose name would collide with the next one.
+        if last_month.as_ref() != Some(&m) && !(w == 0 && d.format("%d").to_string().parse::<u32>().unwrap_or(1) > 24) {
+            months = months.child(div().absolute().left(px(w as f32 * col_w)).child(m.clone()));
+        }
+        last_month = Some(m);
+    }
+    let days = small(div().w(px(DAY_AXIS)).flex_none().flex().flex_col().gap(px(GAP)))
+        .children(["", "Mon", "", "Wed", "", "Fri", ""].map(|l| div().h(px(CELL)).flex().items_center().child(l)));
+
+    let mut chart = div().flex().flex_col().gap(px(4.));
+    if let Some(h) = bars {
+        let weekly = stats::weekly_from_grid(daily);
+        let top = weekly.iter().copied().max().unwrap_or(0);
+        let scale = top.max(1) as f32;
+        let axis = small(div().w(px(DAY_AXIS)).h(px(h)).flex_none().flex().flex_col().justify_between())
+            .child(if top > 0 { stats::grouped(top as u64) } else { String::new() })
+            .child("0");
+        let row = div().h(px(h)).flex().items_end().gap(px(GAP)).children(weekly.iter().enumerate().map(|(i, v)| {
+            let bh = if *v > 0 { (*v as f32 / scale * h).max(2.) } else { 1. };
+            div()
+                .id((id, 10_000 + i))
+                .w(px(CELL))
+                .h(px(bh))
+                .rounded_t(px(2.))
+                .bg(if *v > 0 { t.accent } else { t.surface3 })
+                .tooltip(tip(vec![plural(*v as u64, "commit"), week_label(first_week + i as i64 * 604800)], t.dark))
+        }));
+        chart = chart.child(div().flex().child(axis).child(row)).child(div().h(px(4.)));
+    }
+    chart = chart.child(months).child(div().flex().child(days).child(cols));
+
+    let legend = small(div().flex().items_center().gap(px(4.)).ml(px(DAY_AXIS)))
         .child("Less")
         .children((0..5).map(|l| div().size(px(10.)).rounded(px(2.)).bg(t.heat(l))))
         .child("More");
-    div().flex().flex_col().gap(px(8.)).child(div().id((id, 9999usize)).overflow_x_scroll().child(cols)).child(legend)
+    div().flex().flex_col().gap(px(8.)).child(div().id((id, 9999usize)).overflow_x_scroll().child(chart)).child(legend)
+}
+
+/// The calendar's natural width (day labels + 52 columns), for laying things out beside it.
+pub fn heatmap_width() -> f32 {
+    DAY_AXIS + stats::WEEKS as f32 * (CELL + GAP) - GAP
+}
+
+/// The calendar with its numbers beside it (they wrap under it when the window is narrow).
+pub fn activity_panel(t: Theme, id: &'static str, first_week: i64, daily: &[u32], now: DateTime<Utc>, bars: Option<f32>) -> Div {
+    let a = stats::activity(first_week, daily, now);
+    let day = |ts: i64| Utc.timestamp_opt(ts, 0).single().map(|d| d.format("%b %-d, %Y").to_string()).unwrap_or_default();
+    let figures = div()
+        .flex_1()
+        .min_w(px(260.))
+        .grid()
+        .grid_cols(2)
+        .gap(px(10.))
+        .child(figure(t, stats::grouped(a.total), "commits", "in the last 12 months".into()))
+        .child(figure(t, stats::grouped(a.last_30 as u64), "commits", "in the last 30 days".into()))
+        .child(figure(t, a.active_days.to_string(), "active days", format!("{:.0}% of the days", a.active_days as f32 * 100. / 365.)))
+        .child(figure(t, a.streak.to_string(), "day streak", format!("longest: {}", plural(a.longest_streak as u64, "day"))))
+        .child(figure(
+            t,
+            a.busiest_day.map(|d| d.1.to_string()).unwrap_or_else(|| "—".into()),
+            "on the busiest day",
+            a.busiest_day.map(|d| day(d.0)).unwrap_or_default(),
+        ))
+        .child(figure(
+            t,
+            a.busiest_week.map(|w| w.1.to_string()).unwrap_or_else(|| "—".into()),
+            "in the busiest week",
+            a.busiest_week.map(|w| format!("from {}", day(w.0))).unwrap_or_default(),
+        ));
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(28.))
+        .child(div().flex_none().max_w_full().w(px(heatmap_width())).child(heatmap(t, id, first_week, daily, now, bars)))
+        .child(figures)
 }
 
 /// Bars of commits per week, each with its count.
@@ -119,7 +200,7 @@ pub fn stacked_bar(t: Theme, id: &'static str, segments: &[(String, u64, Hsla)],
             .text_size(px(12.5))
             .child(super::widgets::dot(*c, 9.))
             .child(div().text_color(t.text).child(name.clone()))
-            .child(div().text_color(t.text3).child(format!("{:.1}%", *v as f32 * 100.0 / total as f32)))
+            .child(div().text_color(t.text3).child(format!("{:.1}% · {}", *v as f32 * 100.0 / total as f32, unit(*v))))
     }));
     div().flex().flex_col().gap(px(12.)).child(bar).child(legend)
 }
@@ -134,11 +215,14 @@ pub fn code_frequency(t: Theme, id: &'static str, weeks: &[(i64, i64, i64)], hei
         .chunks(per)
         .map(|c| (c[0].0, c.iter().map(|w| w.1).sum::<i64>(), c.iter().map(|w| w.2).sum::<i64>()))
         .collect();
-    let max = bars.iter().map(|b| b.1.max(-b.2)).max().unwrap_or(1).max(1) as f32;
+    let max = outlier_cap(bars.iter().map(|b| b.1.max(-b.2)).collect()) as f32;
     let half = height / 2.0;
     div().h(px(height)).w_full().flex().gap(px(2.)).children(bars.iter().enumerate().map(|(i, (week, add, del))| {
-        let up = (*add as f32 / max * half).max(if *add > 0 { 1.5 } else { 0. });
-        let down = (-*del as f32 / max * half).max(if *del < 0 { 1.5 } else { 0. });
+        // Bars past the cap (a first commit or a vendored import) are drawn full height.
+        let up = (*add as f32 / max).min(1.) * half;
+        let up = up.max(if *add > 0 { 1.5 } else { 0. });
+        let down = (-*del as f32 / max).min(1.) * half;
+        let down = down.max(if *del < 0 { 1.5 } else { 0. });
         div()
             .id((id, i))
             .flex_1()
@@ -155,6 +239,18 @@ pub fn code_frequency(t: Theme, id: &'static str, weeks: &[(i64, i64, i64)], hei
                 t.dark,
             ))
     }))
+}
+
+/// The scale for bars where one or two can dwarf the rest: the largest value, unless it is more than
+/// three times the 90th percentile, then three times that.
+pub fn outlier_cap(mut v: Vec<i64>) -> i64 {
+    v.retain(|x| *x > 0);
+    if v.is_empty() {
+        return 1;
+    }
+    v.sort_unstable();
+    let p90 = v[(v.len() - 1) * 9 / 10];
+    v[v.len() - 1].min(p90 * 3).max(1)
 }
 
 /// A round step for `ticks` gridlines over `0..=max` (1, 2, 2.5 or 5 × 10ⁿ, at least 1), and how many
@@ -292,5 +388,10 @@ mod tests {
         assert_eq!(nice_ticks(4100., 4), (2000., 3));
         assert_eq!(nice_ticks(1., 4), (1., 1));
         assert_eq!(nice_ticks(9_000., 4), (2500., 4));
+        let mut v = vec![10; 20];
+        v.push(5000);
+        assert_eq!(outlier_cap(v), 30, "one huge week doesn't flatten the rest");
+        assert_eq!(outlier_cap(vec![3, 9, 6]), 9);
+        assert_eq!(outlier_cap(vec![0, -4]), 1);
     }
 }

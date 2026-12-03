@@ -10,10 +10,20 @@ All notable changes to Akulav Tracker are documented here. The format follows
 - **Lines of code over time, redrawn.** A real time axis (dates under it) that starts at zero, round gridlines with
   line counts, a soft gradient under the line, the latest size marked, and a tooltip with the size and date wherever
   you point. The card now fills its row instead of leaving a gap beside the Languages card.
+- **Real numbers on a repository's page.** Lines of code now, at the peak, and the change over the last 30 days and
+  12 months above the chart; commits in the last 12 months and 30 days, active days, streaks and the busiest day and
+  week beside the activity calendar; lines added, removed and net under the code frequency; exact counts (1,564, not
+  1.6k) in the tiles and the commit list.
+- **Activity calendar** with month and weekday labels, and the weekly bars sitting over their own week's column. The
+  Overview's contribution calendar shows the same numbers beside it, across all counted repositories.
+- **Repository list in columns** under a header: language, the last 26 weeks, commits, lines, last commit (with its
+  date) and stars (with open issues), the same width on every row.
+- Language legends show each language's size next to its share.
 
 ### Fixed
 - The chart covers the whole history: past 1,000 commits it is drawn from GitHub's weekly code frequency instead of
   stopping at the newest commits read.
+- One huge week (a first commit, an import) no longer flattens the rest of the code frequency chart.
 
 ## [2.0.0] - 2026-11-29
 

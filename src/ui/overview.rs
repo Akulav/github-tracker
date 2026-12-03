@@ -133,7 +133,7 @@ impl App {
         content = content.child(
             card(t)
                 .child(card_head(t, "▦", "Contribution calendar", "commits per day across all counted repositories"))
-                .child(charts::heatmap(t, "heat", totals.first_week, &totals.daily, now)),
+                .child(charts::activity_panel(t, "heat", totals.first_week, &totals.daily, now, None)),
         );
 
         // Freshness buckets.

@@ -7,7 +7,7 @@ use super::app::{App, Loadable, ToastKind};
 use super::charts;
 use super::overview::{page, row2, top_languages};
 use super::theme::{Theme, MONO};
-use super::widgets::{button, card, card_head, chip, empty_state, open_url, page_header, stat_tile, tip, Kind};
+use super::widgets::{button, card, card_head, chip, empty_state, figure, open_url, page_header, stat_tile, tip, Kind};
 use crate::backend::github::{CiState, Details};
 use crate::backend::stats;
 
@@ -101,7 +101,7 @@ impl App {
             );
         }
 
-        let lines = details.lines().map(|(n, exact)| if exact { stats::compact(n) } else { format!("≈ {}", stats::compact(n)) }).unwrap_or_else(|| "—".into());
+        let lines = details.lines().map(|(n, exact)| if exact { stats::grouped(n) } else { format!("≈ {}", stats::grouped(n)) }).unwrap_or_else(|| "—".into());
         let last = info.last.map(|l| stats::ago(l, now)).unwrap_or_else(|| "never".into());
         let last_title = details.last_commit.as_ref().map(|c| charts::truncate(&c.title, 40)).unwrap_or_default();
         content = content.child(
@@ -109,34 +109,34 @@ impl App {
                 .flex()
                 .flex_wrap()
                 .gap(px(14.))
-                .child(stat_tile(t, "●", t.accent, details.commit_count.map(stats::compact).unwrap_or_else(|| "—".into()), "Commits", format!("on {}", repo.default_branch)))
+                .child(stat_tile(t, "●", t.accent, details.commit_count.map(stats::grouped).unwrap_or_else(|| "—".into()), "Commits", format!("on {}", repo.default_branch)))
                 .child(stat_tile(t, "≡", t.info, lines, "Lines of code", stats::bytes(repo.size_kb * 1024)))
                 .child(stat_tile(t, "◷", t.freshness(info.fresh), last, "Last commit", last_title))
-                .child(stat_tile(t, "★", t.warn, stats::compact(repo.stars), "Stars", format!("{} forks · {} issues", repo.forks, repo.open_issues))),
+                .child(stat_tile(t, "★", t.warn, stats::grouped(repo.stars), "Stars", format!("{} forks · {} issues", repo.forks, repo.open_issues))),
         );
         if details.stats_pending {
             content = content.child(div().text_size(px(12.5)).text_color(t.text3).child("GitHub is still computing this repository's statistics; they come with the next sync."));
         }
 
         let (first, grid) = stats::daily_grid(details.weekly.iter(), now);
-        let weekly = stats::weekly_from_grid(&grid);
         content = content.child(
             card(t)
-                .child(card_head(t, "▦", "Activity", "commits per day and per week, last 12 months"))
-                .child(charts::heatmap(t, "rheat", first, &grid, now))
-                .child(charts::week_bars(t, "rwk", &weekly, first, 90., t.accent)),
+                .child(card_head(t, "▦", "Activity", "commits per week and per day, last 12 months"))
+                .child(charts::activity_panel(t, "rheat", first, &grid, now, Some(56.))),
         );
 
         content = content.child(row2(self.evolution_card(id, &details, t, cx), {
             let langs = top_languages(&details.languages, 6);
             card(t)
+                .flex_1()
                 .child(card_head(t, "</>", "Languages", "by file size"))
                 .when(langs.is_empty(), |c| c.child(div().text_color(t.text3).child("No language data.")))
                 .when(!langs.is_empty(), |c| c.child(charts::stacked_bar(t, "rlang", &langs, &|b| stats::bytes(b))))
                 .when(!details.code_frequency.is_empty(), |c| {
                     c.child(div().h(px(8.)))
                         .child(card_head(t, "±", "Code frequency", "lines added and removed over the whole history"))
-                        .child(charts::code_frequency(t, "freq", &details.code_frequency, 110., 80))
+                        .child(charts::code_frequency(t, "freq", &details.code_frequency, 130., 80))
+                        .child(churn(t, &details.code_frequency))
                 })
         }));
         content = content.child(self.commit_list(id, t, now, cx));
@@ -157,8 +157,25 @@ impl App {
                 Some(n) => format!("{} commits since {since}", stats::grouped(n as u64)),
                 None => format!("weekly since {since}"),
             };
-            let size = if g.absolute { format!("{} lines now", stats::grouped(last.1 as u64)) } else { format!("{} lines (relative)", signed(last.1 - first.1)) };
-            return c.child(charts::growth_chart(t, "growth", &g.points, 170.)).child(div().text_size(px(12.)).text_color(t.text3).child(format!("{what} · {size}")));
+            let now = Utc::now().timestamp();
+            // Lines at a moment: the newest point at or before it (the first point before the start).
+            let at = |ts: i64| g.points.iter().rev().find(|p| p.0 <= ts).unwrap_or(&first).1;
+            let peak = g.points.iter().copied().max_by_key(|p| (p.1, p.0)).unwrap_or(last);
+            let change = |days: i64| last.1 - at(now - days * 86400);
+            let from = |days: i64| format!("from {}", stats::grouped(at(now - days * 86400).max(0) as u64));
+            let figures = div()
+                .grid()
+                .grid_cols(4)
+                .gap(px(10.))
+                .child(if g.absolute {
+                    figure(t, stats::grouped(last.1 as u64), "lines now", what)
+                } else {
+                    figure(t, signed(last.1 - first.1), "lines", format!("{what} (relative)"))
+                })
+                .child(figure(t, stats::grouped(peak.1.max(0) as u64), "at the peak", Utc.timestamp_opt(peak.0, 0).single().map(|d| d.format("%b %-d, %Y").to_string()).unwrap_or_default()))
+                .child(figure(t, signed(change(30)), "last 30 days", from(30)))
+                .child(figure(t, signed(change(365)), "last 12 months", from(365)));
+            return c.child(figures).child(charts::growth_chart(t, "growth", &g.points, 170.));
         }
         match self.commit_history.get(&id) {
             None | Some(Loadable::Loading) => c.child(div().text_color(t.text3).child("Reading the commit history…")),
@@ -194,8 +211,8 @@ impl App {
                     .child(div().w(px(62.)).font_family(MONO).text_size(px(12.)).text_color(t.text3).child(commit.sha.chars().take(7).collect::<String>()))
                     .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(commit.title.clone()))
                     .when(commit.merge, |d| d.child(chip(t, "merge", t.text3)))
-                    .child(div().text_size(px(12.)).text_color(t.good).child(format!("+{}", stats::compact(commit.additions))))
-                    .child(div().text_size(px(12.)).text_color(t.bad).child(format!("−{}", stats::compact(commit.deletions))))
+                    .child(div().w(px(64.)).flex_none().text_right().text_size(px(12.)).text_color(t.good).child(format!("+{}", stats::grouped(commit.additions))))
+                    .child(div().w(px(64.)).flex_none().text_right().text_size(px(12.)).text_color(t.bad).child(format!("−{}", stats::grouped(commit.deletions))))
                     .child(div().w(px(90.)).text_right().text_size(px(12.)).text_color(t.text3).child(commit.author.clone()))
                     .child(div().w(px(86.)).text_right().text_size(px(12.)).text_color(t.text3).child(commit.date.map(|d| stats::ago(d, now)).unwrap_or_default()))
                     .on_click(move |_, _, _| open_url(&url)),
@@ -206,6 +223,20 @@ impl App {
         }
         c.child(div().text_size(px(11.5)).text_color(t.text3).child(shown_note(h.commits.len())))
     }
+}
+
+/// Totals under the code frequency bars.
+fn churn(t: Theme, weeks: &[(i64, i64, i64)]) -> gpui::Div {
+    let added: i64 = weeks.iter().map(|w| w.1).sum();
+    let removed: i64 = weeks.iter().map(|w| -w.2).sum();
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(16.))
+        .text_size(px(12.5))
+        .child(div().text_color(t.good).child(format!("+{} added", stats::grouped(added.max(0) as u64))))
+        .child(div().text_color(t.bad).child(format!("−{} removed", stats::grouped(removed.max(0) as u64))))
+        .child(div().text_color(t.text2).child(format!("{}{} net over {}", if added >= removed { "+" } else { "−" }, stats::grouped((added - removed).unsigned_abs()), charts::plural(weeks.len() as u64, "week"))))
 }
 
 fn shown_note(n: usize) -> String {

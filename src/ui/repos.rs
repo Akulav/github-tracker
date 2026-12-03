@@ -57,6 +57,56 @@ pub fn sort(list: &mut [RepoInfo], key: SortKey, desc: bool) {
 
 const ROW_H: f32 = 64.0;
 
+/// Column widths shared by the header and every row, so the numbers line up.
+const COL_LANG: f32 = 112.;
+const COL_SPARK: f32 = 104.;
+const COL_NUM: f32 = 84.;
+const COL_LAST: f32 = 104.;
+const COL_STARS: f32 = 56.;
+const COL_OPEN: f32 = 30.;
+const ROW_GAP: f32 = 14.;
+const ROW_PAD: f32 = 12.;
+
+/// A right-aligned figure over its note, in a fixed-width column.
+fn num_cell(t: Theme, w: f32, value: String, note: String, color: gpui::Rgba) -> gpui::Div {
+    div()
+        .w(px(w))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_end()
+        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(color).child(value))
+        .child(div().text_size(px(11.)).text_color(t.text3).whitespace_nowrap().child(note))
+}
+
+fn column_header(t: Theme) -> gpui::Div {
+    let label = |w: Option<f32>, s: &'static str, right: bool| {
+        let d = div().text_size(px(11.)).text_color(t.text3).whitespace_nowrap().child(s);
+        let d = if right { d.text_right() } else { d };
+        match w {
+            Some(w) => d.w(px(w)).flex_none(),
+            None => d.flex_1().min_w(px(0.)),
+        }
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(ROW_GAP))
+        .px(px(ROW_PAD + 1.))
+        .pb(px(6.))
+        .border_b_1()
+        .border_color(t.line)
+        .child(div().w(px(9.)).flex_none())
+        .child(label(None, "REPOSITORY", false))
+        .child(label(Some(COL_LANG), "LANGUAGE", false))
+        .child(label(Some(COL_SPARK), "LAST 26 WEEKS", false))
+        .child(label(Some(COL_NUM), "COMMITS", true))
+        .child(label(Some(COL_NUM), "LINES", true))
+        .child(label(Some(COL_LAST), "LAST COMMIT", true))
+        .child(label(Some(COL_STARS), "STARS", true))
+        .child(div().w(px(COL_OPEN)).flex_none())
+}
+
 impl App {
     /// The list as shown: search, filter and sort applied.
     pub fn visible_repos(&self) -> Vec<RepoInfo> {
@@ -177,7 +227,8 @@ impl App {
             .pb(px(20.))
             .into_any_element()
         };
-        div().size_full().flex().flex_col().child(header).child(list).into_any_element()
+        let columns = div().px(px(20.)).pt(px(2.)).pb(px(4.)).child(column_header(t));
+        div().size_full().flex().flex_col().child(header).when(!self.repos.is_empty(), |d| d.child(columns)).child(list).into_any_element()
     }
 }
 
@@ -208,17 +259,17 @@ fn repo_row(t: Theme, r: &RepoInfo, selected: bool, now: chrono::DateTime<Utc>, 
         .id(("repo", i))
         .w_full()
         .h(px(ROW_H))
-        .px(px(12.))
+        .px(px(ROW_PAD))
         .flex()
         .items_center()
-        .gap(px(14.))
+        .gap(px(ROW_GAP))
         .rounded(px(12.))
         .border_1()
         .border_color(if selected { t.accent } else { gpui::rgba(0x00000000) })
         .when(selected, |d| d.bg(t.surface))
         .hover(move |s| s.bg(hover))
         .cursor_pointer()
-        .child(dot(t.freshness(r.fresh), 9.))
+        .child(div().flex_none().child(dot(t.freshness(r.fresh), 9.)))
         .child(
             div()
                 .flex()
@@ -245,24 +296,53 @@ fn repo_row(t: Theme, r: &RepoInfo, selected: bool, now: chrono::DateTime<Utc>, 
                         .child(r.description.clone().unwrap_or_default()),
                 ),
         )
-        .when_some(r.language.clone(), |d, l| {
-            d.child(div().w(px(110.)).flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(t.text2).child(dot(language_color(&l), 8.)).child(l))
-        })
-        .child(charts::sparkline(t, &r.recent_weeks, 78., 22., t.accent))
         .child(
             div()
-                .w(px(96.))
+                .w(px(COL_LANG))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(t.text2)
+                .overflow_hidden()
+                .when_some(r.language.clone(), |d, l| d.child(dot(language_color(&l), 8.)).child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(l)))
+                .when(r.language.is_none(), |d| d.text_color(t.text3).child("—")),
+        )
+        .child(
+            div()
+                .w(px(COL_SPARK))
+                .flex_none()
                 .flex()
                 .flex_col()
-                .items_end()
-                .child(div().text_size(px(12.5)).text_color(t.text).child(last))
-                .child(div().text_size(px(11.5)).text_color(t.text3).child(r.commits.map(|c| charts::plural(c, "commit")).unwrap_or_default())),
+                .gap(px(2.))
+                .child(charts::sparkline(t, &r.recent_weeks, COL_SPARK, 20., t.accent))
+                .child(div().text_size(px(11.)).text_color(t.text3).whitespace_nowrap().child(format!("{} in 4 weeks", r.commits_4w))),
         )
-        .child(div().w(px(56.)).text_right().text_size(px(12.5)).text_color(t.text2).child(format!("★ {}", stats::compact(r.stars))))
+        .child(num_cell(t, COL_NUM, r.commits.map(stats::grouped).unwrap_or_else(|| "—".into()), String::new(), t.text))
+        .child(num_cell(
+            t,
+            COL_NUM,
+            r.lines.map(|(n, exact)| if exact { stats::grouped(n) } else { format!("≈{}", stats::grouped(n)) }).unwrap_or_else(|| "—".into()),
+            if r.lines.is_some_and(|l| !l.1) { "estimated".into() } else { String::new() },
+            t.text,
+        ))
+        .child(num_cell(
+            t,
+            COL_LAST,
+            last,
+            r.last.map(|l| l.format("%b %-d, %Y").to_string()).unwrap_or_default(),
+            t.text,
+        ))
+        .child(num_cell(t, COL_STARS, stats::grouped(r.stars), format!("{} issues", r.open_issues), t.text2))
         .child(
             div()
                 .id(("gh", i))
-                .px(px(8.))
+                .w(px(COL_OPEN))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .py(px(4.))
                 .py(px(4.))
                 .rounded(px(8.))
                 .text_color(t.text3)

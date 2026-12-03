@@ -115,6 +115,53 @@ pub fn weekly_from_grid(grid: &[u32]) -> Vec<u32> {
     grid.chunks(7).map(|w| w.iter().sum()).collect()
 }
 
+/// Numbers from a [`daily_grid`]: what the calendar shows, in figures.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    /// Commits in the whole grid (52 weeks).
+    pub total: u64,
+    pub last_30: u32,
+    /// Days with at least one commit.
+    pub active_days: u32,
+    /// Days in a row (ending today or yesterday) with at least one commit.
+    pub streak: u32,
+    pub longest_streak: u32,
+    /// (day's unix time, commits) of the busiest day.
+    pub busiest_day: Option<(i64, u32)>,
+    /// (week's unix time, commits) of the busiest week.
+    pub busiest_week: Option<(i64, u32)>,
+}
+
+pub fn activity(first: i64, daily: &[u32], now: DateTime<Utc>) -> Activity {
+    let mut a = Activity::default();
+    if daily.is_empty() {
+        return a;
+    }
+    let today = (((now.timestamp() - first) / 86400).max(0) as usize).min(daily.len() - 1);
+    let days = &daily[..=today];
+    a.total = days.iter().map(|d| *d as u64).sum();
+    a.last_30 = days[today.saturating_sub(29)..].iter().sum();
+    a.active_days = days.iter().filter(|d| **d > 0).count() as u32;
+    let mut run = 0;
+    for d in days {
+        run = if *d > 0 { run + 1 } else { 0 };
+        a.longest_streak = a.longest_streak.max(run);
+    }
+    // The current streak may leave today out (the day isn't over yet).
+    let end = if days[today] == 0 { today.checked_sub(1) } else { Some(today) };
+    if let Some(end) = end {
+        a.streak = days[..=end].iter().rev().take_while(|d| **d > 0).count() as u32;
+    }
+    a.busiest_day = days.iter().enumerate().filter(|(_, d)| **d > 0).max_by_key(|(i, d)| (**d, *i)).map(|(i, d)| (first + i as i64 * 86400, *d));
+    a.busiest_week = weekly_from_grid(days)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, w)| *w > 0)
+        .max_by_key(|(i, w)| (*w, *i))
+        .map(|(i, w)| (first + i as i64 * WEEK_SECS, w));
+    a
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Totals {
     pub repos: usize,
@@ -166,18 +213,9 @@ pub fn totals<'a>(repos: impl IntoIterator<Item = &'a Repo>, details: &HashMap<u
     t.languages = langs;
     let (first, daily) = daily_grid(weeks, now);
     t.first_week = first;
-    let today = ((now.timestamp() - first) / 86400) as usize;
-    let today = today.min(daily.len().saturating_sub(1));
-    t.commits_30d = daily[today.saturating_sub(29)..=today].iter().sum();
-    // Streak: allow today to be empty (the day isn't over yet).
-    let mut i = today as i64;
-    if daily.get(i as usize) == Some(&0) {
-        i -= 1;
-    }
-    while i >= 0 && daily[i as usize] > 0 {
-        t.streak += 1;
-        i -= 1;
-    }
+    let a = activity(first, &daily, now);
+    t.commits_30d = a.last_30;
+    t.streak = a.streak;
     t.daily = daily;
     t
 }
@@ -363,6 +401,16 @@ mod tests {
         assert_eq!(t.streak, 5);
         assert_eq!(t.commits, 10);
         assert_eq!(t.buckets[Freshness::Active.index()], 1);
+
+        let a = activity(first, &grid, now);
+        assert_eq!((a.total, a.last_30, a.active_days, a.streak, a.longest_streak), (5, 5, 5, 5, 5));
+        assert_eq!(a.busiest_week, Some((this_week, 3)));
+        assert_eq!(a.busiest_day, Some((this_week + 2 * 86400, 1)), "ties go to the newest day");
+        let mut gap = grid.clone();
+        gap[51 * 7] = 0; // break the streak on Sunday
+        let a = activity(first, &gap, now);
+        assert_eq!((a.streak, a.longest_streak), (2, 2));
+        assert_eq!(activity(first, &[], now), Activity::default());
     }
 
     #[test]

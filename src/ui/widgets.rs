@@ -245,6 +245,27 @@ pub fn stat_tile(t: Theme, icon: &str, color: gpui::Rgba, value: impl Into<Share
         .child(div().text_size(px(12.)).text_color(t.text3).child(note.into()))
 }
 
+/// A number with what it counts and a note, for the figure panels.
+pub fn figure(t: Theme, value: String, unit: &str, note: String) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(10.))
+        .bg(t.surface2)
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(6.))
+                .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(value))
+                .child(div().text_size(px(12.)).text_color(t.text2).whitespace_nowrap().child(unit.to_string())),
+        )
+        .child(div().text_size(px(11.5)).text_color(t.text3).whitespace_nowrap().overflow_hidden().text_ellipsis().child(note))
+}
+
 pub fn empty_state(t: Theme, title: &str, body: &str) -> Div {
     card(t)
         .items_center()
