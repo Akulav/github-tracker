@@ -1,0 +1,116 @@
+# CI: checks and builds on every push to main and every pull request; release.yml runs it again and publishes what
+# the builds leave as artifacts. "Version" is the same in every Akulav repository (docs/RELEASING.md); the other jobs
+# are this project's own.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  AKULAV_GITHUB_CLIENT_ID: ${{ vars.OAUTH_CLIENT_ID }}
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: The version file and CHANGELOG.md agree
+        run: bash .github/scripts/version.sh
+
+  windows:
+    name: Windows x64
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Version for the setup
+        id: v
+        shell: bash
+        run: echo "version=$(bash .github/scripts/version.sh)" >> "$GITHUB_OUTPUT"
+      - name: Setup (install + update in one file)
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.version }}" "/DSourceExe=$PWD\target\release\AkulavTracker.exe" installer\akulav-tracker.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist\AkulavTracker-setup.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AkulavTracker-setup.exe
+          path: AkulavTracker-setup.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64
+    needs: version
+    # (GPUI links X11/Wayland/xkbcommon/fontconfig: built natively on 22.04, so it runs on glibc 2.35+ systems)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Window system libraries (GPUI)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev             libfontconfig1-dev libfreetype6-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev             libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev libdbus-1-dev pkg-config
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: |
+          cargo build --release
+          cp target/release/AkulavTracker AkulavTracker-linux-x64
+          chmod +x AkulavTracker-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AkulavTracker-linux-x64
+          path: AkulavTracker-linux-x64
+          if-no-files-found: error
+
+  macos:
+    name: macOS Apple Silicon
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cp target/aarch64-apple-darwin/release/AkulavTracker AkulavTracker-macos-arm64
+          chmod +x AkulavTracker-macos-arm64
+          codesign --force -s - AkulavTracker-macos-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AkulavTracker-macos-arm64
+          path: AkulavTracker-macos-arm64
+          if-no-files-found: error

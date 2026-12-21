@@ -8,9 +8,10 @@
 
 No spyware. No telemetry. It only talks to GitHub. One file per system that installs and updates itself.
 
-[![Latest release](https://img.shields.io/github/v/release/Akulav/github-tracker?style=for-the-badge&label=release&color=e5383b)](https://github.com/Akulav/github-tracker/releases/latest)
+[![Version](https://img.shields.io/github/v/release/Akulav/github-tracker?style=for-the-badge&label=version&color=8b5cf6)](CHANGELOG.md)
 [![Downloads](https://img.shields.io/github/downloads/Akulav/github-tracker/total?style=for-the-badge&color=f4b740)](https://github.com/Akulav/github-tracker/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/Akulav/github-tracker/build.yml?branch=main&style=for-the-badge&label=build)](https://github.com/Akulav/github-tracker/actions/workflows/build.yml)
+[![Commits](https://img.shields.io/github/last-commit/Akulav/github-tracker/main?style=for-the-badge&label=updated)](https://github.com/Akulav/github-tracker/commits/main)
+[![Build](https://img.shields.io/github/actions/workflow/status/Akulav/github-tracker/ci.yml?branch=main&style=for-the-badge&label=build)](https://github.com/Akulav/github-tracker/actions/workflows/ci.yml)
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=flat-square&logo=linux&logoColor=black)
@@ -19,6 +20,8 @@ No spyware. No telemetry. It only talks to GitHub. One file per system that inst
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/github-tracker/releases/latest)
+
+<sub>Every version is a <a href="https://github.com/Akulav/github-tracker/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and <code>SHA256SUMS.txt</code> with the SHA-256 checksum of each.</sub>
 
 </div>
 
@@ -193,13 +196,13 @@ For local builds: `$env:AKULAV_GITHUB_CLIENT_ID="Iv1.…"; cargo run` (or set it
 
 ### Publishing a release
 
-Releases are fully automated by [`.github/workflows/build.yml`](.github/workflows/build.yml):
+Releases follow the convention shared by every Akulav app ([docs/RELEASING.md](docs/RELEASING.md)):
 
-1. Bump `version` in `Cargo.toml` (and add a section to [`CHANGELOG.md`](CHANGELOG.md)).
-2. Push to `main`.
-3. If no release with that version exists, CI tests and builds all three systems, tags the commit and publishes a GitHub
-   release with exactly three programs, `AkulavTracker-setup.exe`, `AkulavTracker-linux-x64` and
-   `AkulavTracker-macos-arm64`, plus `SHA256SUMS.txt`.
+1. Bump `version` in `Cargo.toml` and date its section in [`CHANGELOG.md`](CHANGELOG.md).
+2. Commit as `vX.Y.Z: …`, tag `vX.Y.Z` and push the commit and the tag.
+3. The tag runs [`release.yml`](.github/workflows/release.yml): the checks and builds in
+   [`ci.yml`](.github/workflows/ci.yml) run again, then a GitHub release is published with exactly `AkulavTracker-setup.exe`, `AkulavTracker-linux-x64` and `AkulavTracker-macos-arm64`,
+   plus `SHA256SUMS.txt` (which also covers the source archives). The notes come from the changelog.
 4. Installed copies find the release on GitHub by themselves (checked at start and every 3 hours, or with
    *Check for updates*).
 
@@ -226,7 +229,7 @@ iscc /DAppVersion=1.1.2 /DSourceExe=%CD%\target\release\AkulavTracker.exe instal
 ```
 
 It writes `dist\AkulavTracker-setup.exe`. On Linux GPUI needs the X11 / Wayland / xkbcommon / Vulkan / fontconfig
-development packages (see `.github/workflows/build.yml` for the list).
+development packages (see `.github/workflows/ci.yml` for the list).
 Debug builds never offer to install themselves (pass `--here` to a release build for the same). `cargo test` runs the unit tests.
 
 </details>
@@ -235,6 +238,8 @@ Debug builds never offer to install themselves (pass `--here` to a release build
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works inside and where each piece of the code lives
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version
+- [docs/API.md](docs/API.md): the API reference: every GitHub call it makes, sign-in, caching, the command line and the update check
+- [docs/RELEASING.md](docs/RELEASING.md): versions, the changelog, and how a tag becomes a GitHub release with checksums
 - [CLAUDE.md](CLAUDE.md): notes and rules for working on the code
 
 ## 🙏 Credits

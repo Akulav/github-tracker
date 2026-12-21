@@ -37,6 +37,15 @@ cargo build --release
 - Release asset names are read by installed copies' updater: keep them. Version in `Cargo.toml`, changes in
   `CHANGELOG.md`; `Cargo.lock` is committed.
 
+## Releases
+
+The convention shared by every Akulav app, in [docs/RELEASING.md](docs/RELEASING.md): SemVer, one version file,
+`CHANGELOG.md` with `## [X.Y.Z] - YYYY-MM-DD` sections, a release commit `vX.Y.Z: <summary>` tagged `vX.Y.Z`.
+Pushing the tag runs `.github/workflows/release.yml`: `ci.yml` again (its build jobs leave the release files as
+artifacts), then a release with exactly `AkulavTracker-setup.exe`, `AkulavTracker-linux-x64`, `AkulavTracker-macos-arm64` and `SHA256SUMS.txt` (also covering the source archives).
+A push to `main` only runs `ci.yml`. `bash .github/scripts/version.sh` (the same in every repository) checks the
+version file against the changelog; with a tag it prints that version's notes.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships. It is local only (`graphify-out/` is git-ignored).
