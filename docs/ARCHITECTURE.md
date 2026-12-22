@@ -22,7 +22,7 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `auth.rs` | Signing in: the GitHub OAuth device flow (no password touches the app), a token from the GitHub CLI, or a personal access token. The token is kept in the OS keychain on Windows / macOS and in a `0600` file on Linux |
+| `auth.rs` | Signing in: the GitHub OAuth device flow (no password touches the app), a token from the GitHub CLI, or a personal access token. The token is kept in the OS keychain on Windows and in a `0600` file on Linux |
 | `github.rs` | GitHub's API: the user, their repositories (REST, paginated), a batched GraphQL summary per 25 repositories (commit count, newest commit, languages, CI state), weekly statistics (REST), the commit history (GraphQL); rate-limit backoff; `redact()` masks token-like text |
 | `httpcache.rs` | Conditional requests: each GET's ETag and body on disk; a `304 Not Modified` is answered from it (and costs no rate limit) |
 | `jobs.rs` | Background work on the tokio runtime; every result goes to the UI as an `Event` |
@@ -31,8 +31,8 @@ flowchart LR
 | `net.rs` | A shared HTTP client, GETs with retries, streamed downloads |
 | `settings.rs` | `settings.json` in the data folder |
 | `demo.rs` | `--demo`: made-up repositories for trying the app without signing in |
-| `update.rs` | Update check against the app's releases (one file per OS plus `SHA256SUMS.txt`) |
-| `install/` | Inno Setup on Windows (`installer/akulav-tracker.iss`); self-install on Linux / macOS |
+| `update.rs` | Update check against the app's releases (one file per OS plus the checksums) |
+| `install/` | Inno Setup on Windows (`installer/akulav-tracker.iss`); self-install on Linux |
 
 The app only talks to `api.github.com` and `github.com` (sign-in, releases).
 
@@ -64,5 +64,5 @@ The app only talks to `api.github.com` and `github.com` (sign-in, releases).
 
 ## Releases
 
-A release carries `AkulavTracker-setup.exe` (Windows), a self-installing program for Linux x64 and macOS (Apple
-Silicon), and `SHA256SUMS.txt`. The same file installs and updates.
+A release carries the setup for Windows, a self-installing program for Linux x64 and the checksums
+([RELEASING.md](RELEASING.md) has the names). The same file installs and updates.

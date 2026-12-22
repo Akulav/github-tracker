@@ -4,6 +4,16 @@ All notable changes to Akulav Tracker are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Older versions are described on the
 [releases page](https://github.com/Akulav/github-tracker/releases).
 
+## [2.2.0] - 2026-12-22
+
+### Changed
+
+- Release files are named the same way in every Akulav project: `github-tracker-X.Y.Z-windows-x64-setup.exe`, `github-tracker-X.Y.Z-linux-x64` and `github-tracker-X.Y.Z-SHA256SUMS.txt`. The app looks for these names from now on. This release also carries the old names, so installed copies update to it as usual.
+
+### Removed
+
+- macOS builds: releases are for Windows and Linux only. Installed macOS copies keep working but get no more updates.
+
 ## [2.1.1] - 2026-12-21
 
 ### Added

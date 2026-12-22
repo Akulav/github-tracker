@@ -15,13 +15,14 @@ No spyware. No telemetry. It only talks to GitHub. One file per system that inst
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x64-FCC624?style=flat-square&logo=linux&logoColor=black)
-![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
+[Features](#-features) · [Getting started](#-getting-started) · [Your data](#-where-your-data-lives) · [Keyboard](#%EF%B8%8F-keyboard) · [Command line](#%EF%B8%8F-command-line) · [Docs](#-documentation)
+
 ### [⬇ Download the latest release](https://github.com/Akulav/github-tracker/releases/latest)
 
-<sub>Every version is a <a href="https://github.com/Akulav/github-tracker/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and <code>SHA256SUMS.txt</code> with the SHA-256 checksum of each.</sub>
+<sub>Every version is a <a href="https://github.com/Akulav/github-tracker/releases">GitHub Release</a> with one file per system, its source archives (.zip, .tar.gz) and their SHA-256 checksums.</sub>
 
 </div>
 
@@ -33,11 +34,10 @@ One file per system. The same file installs the app the first time and updates i
 
 | Platform | File | Notes |
 | :-- | :-- | :-- |
-| 🪟 **Windows 10 / 11** (x64) | [`AkulavTracker-setup.exe`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-setup.exe) | Asks where to install. No admin rights needed. |
-| 🐧 **Linux** (x64) | [`AkulavTracker-linux-x64`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-linux-x64) | glibc 2.35+, Vulkan, X11 or Wayland |
-| 🍎 **macOS** (Apple Silicon) | [`AkulavTracker-macos-arm64`](https://github.com/Akulav/github-tracker/releases/latest/download/AkulavTracker-macos-arm64) | macOS 12+ |
+| 🪟 **Windows 10 / 11** (x64) | [`github-tracker-X.Y.Z-windows-x64-setup.exe`](https://github.com/Akulav/github-tracker/releases/latest) | Asks where to install. No admin rights needed. |
+| 🐧 **Linux** (x64) | [`github-tracker-X.Y.Z-linux-x64`](https://github.com/Akulav/github-tracker/releases/latest) | glibc 2.35+, Vulkan, X11 or Wayland |
 
-Every release also ships `SHA256SUMS.txt` so you can verify your download.
+Every release also has `github-tracker-X.Y.Z-SHA256SUMS.txt`, so you can check your download.
 
 ## ✨ Features
 
@@ -101,7 +101,7 @@ Every release also ships `SHA256SUMS.txt` so you can verify your download.
 ## 🚀 Getting started
 
 ### Windows
-1. Download **`AkulavTracker-setup.exe`** and run it.
+1. Download **`github-tracker-X.Y.Z-windows-x64-setup.exe`** and run it.
 2. Pick the install folder (default `%LOCALAPPDATA%\Programs\AkulavTracker`, any folder you can write to works,
    e.g. `D:\Apps\AkulavTracker`). It adds Start-menu and (optional) Desktop shortcuts and an entry in
    *Settings → Apps*.
@@ -112,21 +112,13 @@ settings and saved sign-in.
 
 ### Linux
 ```bash
-chmod +x AkulavTracker-linux-x64
-./AkulavTracker-linux-x64
+chmod +x github-tracker-*-linux-x64
+./github-tracker-*-linux-x64
 ```
 It asks for an install folder (default `~/.local/share/AkulavTracker`), copies itself there and adds an app-menu
 entry with icon, a Desktop shortcut and an `akulav-tracker` terminal command. *Just run it* skips installing.
 Running a newer download later offers to update the installed copy in its folder.
 Uninstall from Settings or with `akulav-tracker --uninstall`.
-
-### macOS (Apple Silicon)
-```bash
-chmod +x AkulavTracker-macos-arm64
-xattr -d com.apple.quarantine AkulavTracker-macos-arm64
-./AkulavTracker-macos-arm64
-```
-It asks for an install folder (default `~/Applications/Akulav Tracker`) and creates `Akulav Tracker.app` there.
 
 > 💡 Want it portable? Put an empty `portable.txt` next to the program (or start it with `--portable`): it then keeps
 > its data next to itself and never offers to install.
@@ -138,14 +130,14 @@ It asks for an install folder (default `~/Applications/Akulav Tracker`) and crea
 - **Personal access token**: paste a classic token with `repo`, `read:user`, `read:org` (the *Create a token* link
   preselects them), or a fine-grained token with read access to Contents and Metadata.
 
-The token is kept in Windows Credential Manager / macOS Keychain (on Linux in `token` in the install folder,
+The token is kept in Windows Credential Manager (on Linux in `token` in the install folder,
 mode 0600). Signing out deletes it and the cache.
 
 ## 📁 Where your data lives
 
 **In the install folder you chose**, next to the program. Nothing goes to `%APPDATA%`, `~/.local/share` or other
-system folders. The folder is remembered (Windows: by the setup; Linux/macOS: in
-`~/.config/akulav-tracker/install-dir` or `~/Library/Application Support/akulav-tracker/install-dir`), so updates
+system folders. The folder is remembered (Windows: by the setup; Linux: in
+`~/.config/akulav-tracker/install-dir`), so updates
 keep everything in place.
 
 | Path | Contents |
@@ -177,7 +169,7 @@ Set `AKULAV_DATA_DIR` to use a different data folder.
 | :-- | :-- |
 | `--version` | Print the version and exit |
 | `--demo` | Show made-up repositories without signing in (UI work, screenshots) |
-| `--here` | Run without offering to install (Linux/macOS) |
+| `--here` | Run without offering to install (Linux) |
 | `--portable` | Keep data next to the program, never install |
 | `--uninstall` | Remove the installed app (Windows: starts the uninstaller) |
 
@@ -201,19 +193,19 @@ Releases follow the convention shared by every Akulav app ([docs/RELEASING.md](d
 1. Bump `version` in `Cargo.toml` and date its section in [`CHANGELOG.md`](CHANGELOG.md).
 2. Commit as `vX.Y.Z: …`, tag `vX.Y.Z` and push the commit and the tag.
 3. The tag runs [`release.yml`](.github/workflows/release.yml): the checks and builds in
-   [`ci.yml`](.github/workflows/ci.yml) run again, then a GitHub release is published with exactly `AkulavTracker-setup.exe`, `AkulavTracker-linux-x64` and `AkulavTracker-macos-arm64`,
-   plus `SHA256SUMS.txt` (which also covers the source archives). The notes come from the changelog.
+   [`ci.yml`](.github/workflows/ci.yml) run again, then a GitHub release is published with `github-tracker-X.Y.Z-windows-x64-setup.exe`, `github-tracker-X.Y.Z-linux-x64`
+   and `github-tracker-X.Y.Z-SHA256SUMS.txt` (which also covers the source archives). The notes come from the changelog.
 4. Installed copies find the release on GitHub by themselves (checked at start and every 3 hours, or with
    *Check for updates*).
 
 ### How updates are applied
 
 When the latest release is newer than the running app, it offers the update. One click downloads this system's file into
-the install folder and checks that it is a program for this system and matches `SHA256SUMS.txt`; then
+the install folder and checks that it is a program for this system and matches the release's checksums; then
 
 - **Windows:** runs `AkulavTracker-setup.exe /VERYSILENT /UPDATE` with the current install folder. The setup closes the
   app, installs into the same folder and starts the new version.
-- **Linux / macOS:** swaps the binary in the install folder in place (re-signing the app on macOS) and restarts.
+- **Linux:** swaps the binary in the install folder in place and restarts.
 
 ### Building from source
 

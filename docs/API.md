@@ -41,7 +41,7 @@ against the 5000-an-hour limit; batched queries keep a full sync to a handful.
 ## Signing in
 
 Three ways in, all ending with a token kept **only in the operating system's credential store** (Windows Credential
-Manager, macOS Keychain, the Secret Service on Linux) under the app's id and `github-token`. The token is never
+Manager, the Secret Service on Linux) under the app's id and `github-token`. The token is never
 logged, never written to settings, the cache or an error message (`redact()` removes token-shaped text from errors).
 An older plain `token` file from early versions is deleted on first use.
 
@@ -74,7 +74,7 @@ Why `repo`: private repositories' statistics need it. `read:org` lets organizati
 | `--demo` | Made-up account and repositories, no network (same as `AKULAV_DEMO=1`): for screenshots and trying the app |
 | `--installed` | Set by the setup or self-installer after a fresh install |
 | `--updated-from <version>` | Set by the updater after replacing the program: the app says what changed |
-| `--uninstall` | Linux and macOS: asks, then removes the install folder and its menu entries |
+| `--uninstall` | Linux: asks, then removes the install folder and its menu entries |
 | `--portable` | Runs from where it is and keeps its files next to it (same as `AKULAV_PORTABLE`, or a `portable.txt` next to the program) |
 | `--here` | Don't offer to install this once |
 
@@ -107,9 +107,9 @@ Nothing goes to `%APPDATA%` or `~/.local/share`; the token is the one thing else
 
 When `auto_check_updates` is on: `GET https://api.github.com/repos/Akulav/github-tracker/releases/latest` (or
 `AKULAV_UPDATE_URL`), drafts and pre-releases ignored, the tag's `v` dropped and the version compared numerically. An
-update is offered only when the release has this system's file **and** a line for it in `SHA256SUMS.txt`. The
+update is offered only when the release has this system's file **and** a line for it in the release's checksums. The
 download's SHA-256 must match that line before it is applied: on Windows the setup runs with `/UPDATE` into the same
-folder, on Linux the binary in the install folder is swapped, on macOS the binary inside the `.app` bundle; then the
+folder, on Linux the binary in the install folder is swapped; then the
 app restarts with `--updated-from`. No identifier is sent; it is the same request a browser makes.
 
 ## Release files
@@ -118,9 +118,8 @@ Their names are API: installed copies download them by name. They never change.
 
 | File | System |
 |---|---|
-| `AkulavTracker-setup.exe` | Windows 10/11 x64: Inno Setup, installs and updates the same folder |
-| `AkulavTracker-linux-x64` | Linux x64 (glibc 2.35+): the program, installs itself into a folder you pick |
-| `AkulavTracker-macos-arm64` | macOS Apple Silicon: the program, installs itself as an `.app` into a folder you pick |
-| `SHA256SUMS.txt` | SHA-256 of the three and of the source archives (`github-tracker-X.Y.Z.zip`, `.tar.gz`) |
+| `github-tracker-X.Y.Z-windows-x64-setup.exe` | Windows 10/11 x64: Inno Setup, installs and updates the same folder |
+| `github-tracker-X.Y.Z-linux-x64` | Linux x64 (glibc 2.35+): the program, installs itself into a folder you pick |
+| `github-tracker-X.Y.Z-SHA256SUMS.txt` | SHA-256 of the two and of the source archives (`github-tracker-X.Y.Z.zip`, `.tar.gz`) |
 
 How releases are made: [RELEASING.md](RELEASING.md).

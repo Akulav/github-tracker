@@ -17,7 +17,7 @@ cargo build --release
 
 - `src/backend/` — `github.rs` (API client), `auth.rs` (token sign-in, stored in the OS keyring via `keyring`),
   `cache.rs`, `stats.rs`, `jobs.rs` (background work), `demo.rs` (offline sample data), `settings.rs`, `net.rs`,
-  `update.rs` (GitHub releases + `SHA256SUMS.txt`), `install/`
+  `update.rs` (GitHub releases + checksums), `install/`
 - `src/ui/` — GPUI app (`app.rs`: state, events, keys, root view; `chrome.rs`: sidebar, toasts, dialogs, install),
   pages (`overview.rs`, `repos.rs`, `detail.rs`, `maintenance.rs`, `login.rs`, `settings_page.rs`), `charts.rs`,
   `derive.rs`, `theme.rs` (light + dark tokens), `widgets.rs` (text field, buttons, cards, tooltips)
@@ -42,7 +42,8 @@ cargo build --release
 The convention shared by every Akulav app, in [docs/RELEASING.md](docs/RELEASING.md): SemVer, one version file,
 `CHANGELOG.md` with `## [X.Y.Z] - YYYY-MM-DD` sections, a release commit `vX.Y.Z: <summary>` tagged `vX.Y.Z`.
 Pushing the tag runs `.github/workflows/release.yml`: `ci.yml` again (its build jobs leave the release files as
-artifacts), then a release with exactly `AkulavTracker-setup.exe`, `AkulavTracker-linux-x64`, `AkulavTracker-macos-arm64` and `SHA256SUMS.txt` (also covering the source archives).
+artifacts), then a release with `github-tracker-X.Y.Z-windows-x64-setup.exe`, `github-tracker-X.Y.Z-linux-x64` and
+`github-tracker-X.Y.Z-SHA256SUMS.txt` (also covering the source archives), plus the pre-2.2.0 names while `OLD_NAMES` is on.
 A push to `main` only runs `ci.yml`. `bash .github/scripts/version.sh` (the same in every repository) checks the
 version file against the changelog; with a tag it prints that version's notes.
 
