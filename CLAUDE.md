@@ -43,7 +43,7 @@ The convention shared by every Akulav app, in [docs/RELEASING.md](docs/RELEASING
 `CHANGELOG.md` with `## [X.Y.Z] - YYYY-MM-DD` sections, a release commit `vX.Y.Z: <summary>` tagged `vX.Y.Z`.
 Pushing the tag runs `.github/workflows/release.yml`: `ci.yml` again (its build jobs leave the release files as
 artifacts), then a release with `github-tracker-X.Y.Z-windows-x64-setup.exe`, `github-tracker-X.Y.Z-linux-x64` and
-`github-tracker-X.Y.Z-SHA256SUMS.txt` (also covering the source archives), plus the pre-2.2.0 names while `OLD_NAMES` is on.
+`github-tracker-X.Y.Z-SHA256SUMS.txt` (also covering the source archives).
 A push to `main` only runs `ci.yml`. `bash .github/scripts/version.sh` (the same in every repository) checks the
 version file against the changelog; with a tag it prints that version's notes.
 

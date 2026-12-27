@@ -22,7 +22,7 @@ env:
   NAME: Akulav Tracker
   WINDOWS: AkulavTracker-setup.exe
   LINUX: AkulavTracker-linux-x64
-  OLD_NAMES: "true"
+  OLD_NAMES: "false"
 
 jobs:
   checks:
