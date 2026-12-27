@@ -6,6 +6,8 @@ All notable changes to Akulav Tracker are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
 ### Added
 
 - **Command palette** (`Ctrl+K`, or the box at the top of the sidebar): type a few letters to jump to any repository, or to sync, switch pages, filter the list, check for updates or sign out.
