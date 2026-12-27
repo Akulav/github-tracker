@@ -54,8 +54,8 @@ Every release also has `github-tracker-X.Y.Z-SHA256SUMS.txt`, so you can check y
 <td width="50%" valign="top">
 
 ### 🗂️ Repositories
-- Search, filter (mine / private / public / forks / archived / needs attention / **failing CI**) and sort by last
-  commit, name, commits, lines or stars.
+- Search, filter (mine / private / public / forks / archived / needs attention / **failing CI**) and click a column to
+  sort by last commit, name, commits, lines or stars.
 - Every row has a 6-month sparkline, its CI state, and an ↗ that opens it on GitHub.
 
 </td>
@@ -81,6 +81,7 @@ Every release also has `github-tracker-X.Y.Z-SHA256SUMS.txt`, so you can check y
 <td width="50%" valign="top">
 
 ### ⚡ Fast & light
+- **`Ctrl+K`** jumps to any repository or runs any command; everything works from the keyboard.
 - A single native binary written in Rust, drawn on the GPU with [GPUI](https://www.gpui.rs). No .NET, no Electron;
   0% CPU while idle.
 - The last sync is cached, so the app opens instantly. A sync asks GitHub with **ETags** (unchanged data is free)
@@ -130,8 +131,8 @@ Uninstall from Settings or with `akulav-tracker --uninstall`.
 - **Personal access token**: paste a classic token with `repo`, `read:user`, `read:org` (the *Create a token* link
   preselects them), or a fine-grained token with read access to Contents and Metadata.
 
-The token is kept in Windows Credential Manager (on Linux in `token` in the install folder,
-mode 0600). Signing out deletes it and the cache.
+The token is kept only in the system's credential store: Windows Credential Manager, or the Secret Service (GNOME
+Keyring, KWallet) on Linux. Signing out deletes it and the cache.
 
 ## 📁 Where your data lives
 
@@ -156,11 +157,14 @@ Set `AKULAV_DATA_DIR` to use a different data folder.
 
 | Keys | Does |
 | :-- | :-- |
-| `Ctrl+1` … `Ctrl+4` | Overview, Repositories, Maintenance, Settings |
-| `Ctrl+F`, `Ctrl+K` or `/` | Search repositories |
-| `↑` `↓` `PgUp` `PgDn` `Enter` | Move through the list, open a repository |
+| `Ctrl+K` or `Ctrl+P` | Jump to a repository or run a command |
+| `Ctrl+1` … `Ctrl+4`, `Ctrl+,` | Overview, Repositories, Maintenance, Settings |
+| `Ctrl+F` or `/` | Filter the repository list |
+| `↑` `↓` or `J` `K`, `PgUp` `PgDn` `Home` `End` | Move through the list |
+| `Enter` | Open the selected repository |
 | `O` | Open the repository on GitHub |
-| `Esc` `Backspace` `Alt+←` | Go back |
+| `C` | Copy the clone URL (on a repository's page) |
+| `Esc` `Backspace` `Alt+←`, mouse Back | Go back |
 | `F5` / `Ctrl+R` | Sync (`Shift+F5` refetches everything) |
 
 ## 🖥️ Command line

@@ -186,6 +186,9 @@ pub fn uninstall_interactive() {
         return;
     }
     let delete_data = ask("Also delete the repository cache, settings and saved sign-in?");
+    if delete_data {
+        crate::backend::auth::store::clear(&root);
+    }
     match uninstall(delete_data) {
         Ok(()) => println!("Akulav Tracker has been uninstalled."),
         Err(e) => eprintln!("Uninstall failed: {e:#}"),

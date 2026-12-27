@@ -85,11 +85,12 @@ pub fn cache(now: DateTime<Utc>) -> Cache {
         let last = now - Duration::days(*days as i64) - Duration::hours(rng.range(0, 20) as i64);
         let created = last - Duration::days(rng.range(120, 1600) as i64);
         let intensity = 0.25 + rng.f() * 0.6;
+        let owner = if *name == "inventory-api" { "acme-tools" } else { "akulav" };
         let repo = Repo {
             id,
             name: name.to_string(),
-            full_name: format!("akulav/{name}"),
-            owner: if *name == "inventory-api" { "acme-tools".into() } else { "akulav".into() },
+            full_name: format!("{owner}/{name}"),
+            owner: owner.into(),
             owner_avatar: String::new(),
             private: *private,
             fork: *fork,

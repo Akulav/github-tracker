@@ -58,12 +58,13 @@ fn part_path(dest: &Path) -> PathBuf {
     dest.with_file_name(name)
 }
 
-/// Stream `url` into `dest` (via `dest.part`). `on_bytes(done)` reports progress.
+/// Stream `url` into `dest` (via `dest.part`). `on_bytes(done, total)` reports progress
+/// (`total` is 0 when the server doesn't say).
 pub async fn download_file(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
-    on_bytes: &(dyn Fn(u64) + Send + Sync),
+    on_bytes: &(dyn Fn(u64, u64) + Send + Sync),
     cancel: &AtomicBool,
 ) -> Result<()> {
     if let Some(parent) = dest.parent() {
@@ -72,6 +73,7 @@ pub async fn download_file(
     let part = part_path(dest);
     let result: Result<()> = async {
         let resp = client.get(url).send().await?.error_for_status()?;
+        let total = resp.content_length().unwrap_or(0);
         let mut file = tokio::fs::File::create(&part).await?;
         let mut stream = resp.bytes_stream();
         let mut done = 0u64;
@@ -82,7 +84,7 @@ pub async fn download_file(
             let chunk = chunk?;
             file.write_all(&chunk).await?;
             done += chunk.len() as u64;
-            on_bytes(done);
+            on_bytes(done, total);
         }
         file.flush().await?;
         Ok(())
@@ -100,6 +102,24 @@ pub async fn download_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn download_reports_the_real_size() {
+        use tokio::io::AsyncReadExt;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/f", server.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = server.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 2048]).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789").await.unwrap();
+        });
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("f");
+        let seen = std::sync::Mutex::new((0, 0));
+        download_file(&client(), &url, &dest, &|done, total| *seen.lock().unwrap() = (done, total), &AtomicBool::new(false)).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), (10, 10));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"0123456789");
+    }
 
     #[test]
     fn part_paths() {

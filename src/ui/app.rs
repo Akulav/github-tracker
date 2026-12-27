@@ -1,7 +1,8 @@
-//! App state, event handling, navigation and the root view (sidebar + page + overlays).
+//! App state, event handling, navigation, keys and the root view (sidebar + page + status bar + overlays).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,21 +10,22 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use gpui::{
-    div, prelude::*, px, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, ScrollHandle, UniformListScrollHandle,
-    Window,
+    div, prelude::*, px, Context, FocusHandle, Image, ImageFormat, KeyDownEvent, MouseButton, NavigationDirection, Pixels, Point,
+    ScrollHandle, ScrollStrategy, UniformListScrollHandle, Window,
 };
 
+use super::derive::{Derived, Visible};
+use super::palette::Palette;
 use super::theme::Theme;
-use super::widgets::Field;
+use super::widgets::{Edit, Field};
 use crate::backend::auth::{self, DeviceCode};
 use crate::backend::cache::Cache;
 use crate::backend::demo;
-use crate::backend::github::{Api, CiState, Details, History, Repo, User};
+use crate::backend::github::{is_unauthorized, redact, Api, CiState, Details, History, Repo, User};
 use crate::backend::httpcache::HttpCache;
 use crate::backend::install::{self, Offer, StartupInfo};
 use crate::backend::jobs::{self, Bus, Event};
 use crate::backend::settings::Settings;
-use crate::backend::stats::{self, Freshness};
 use crate::backend::update::{self, UpdateInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,11 +45,13 @@ pub struct Login {
     pub cancel: Arc<AtomicBool>,
     /// `Some(token)` when a signed-in GitHub CLI was found.
     pub gh_token: Option<String>,
+    /// The saved sign-in, when it couldn't be checked (no network): offered again.
+    pub stored: Option<String>,
 }
 
 impl Default for Login {
     fn default() -> Self {
-        Self { error: None, busy: false, device: None, device_started: None, cancel: Arc::new(AtomicBool::new(false)), gh_token: None }
+        Self { error: None, busy: false, device: None, device_started: None, cancel: Arc::new(AtomicBool::new(false)), gh_token: None, stored: None }
     }
 }
 
@@ -147,7 +151,7 @@ impl Filter {
             Filter::Public => "Public",
             Filter::Forks => "Forks",
             Filter::Archived => "Archived",
-            Filter::Attention => "Needs attention",
+            Filter::Attention => "Attention",
             Filter::FailingCi => "Failing CI",
         }
     }
@@ -171,7 +175,11 @@ pub enum FieldId {
     Search,
     Token,
     InstallDir,
+    Palette,
 }
+
+/// Toasts on screen at once; the oldest makes room.
+const MAX_TOASTS: usize = 4;
 
 pub struct App {
     pub rt: tokio::runtime::Runtime,
@@ -192,12 +200,16 @@ pub struct App {
     pub details: HashMap<u64, Details>,
     pub synced_at: Option<DateTime<Utc>>,
     pub sync: SyncState,
+    /// Computed from the fields above when needed (see `derive.rs`); `touch()` after changing them.
+    pub derived: Option<Rc<Derived>>,
+    pub visible: Option<Visible>,
     /// Per-commit history of repositories opened this session.
     pub commit_history: HashMap<u64, Loadable<History>>,
     pub avatars: HashMap<String, AvatarSlot>,
 
     pub page: Page,
-    history: Vec<Page>,
+    /// Where Back goes, and how far that page was scrolled.
+    history: Vec<(Page, Point<Pixels>)>,
     pub list: ListState,
     pub page_scroll: ScrollHandle,
 
@@ -206,11 +218,14 @@ pub struct App {
     last_update_check: Instant,
     pub toasts: Vec<Toast>,
     pub confirm: Option<Confirm>,
+    pub palette: Option<Palette>,
+    minute: i64,
 
     pub root_focus: FocusHandle,
     pub search: Field,
     pub token: Field,
     pub install_dir: Field,
+    pub palette_field: Field,
     _tasks: Vec<gpui::Task<()>>,
 }
 
@@ -265,6 +280,8 @@ impl App {
             details: HashMap::new(),
             synced_at: None,
             sync: SyncState::default(),
+            derived: None,
+            visible: None,
             commit_history: HashMap::new(),
             avatars: HashMap::new(),
             page: Page::Overview,
@@ -276,10 +293,13 @@ impl App {
             last_update_check: Instant::now(),
             toasts: Vec::new(),
             confirm: None,
+            palette: None,
+            minute: Utc::now().timestamp() / 60,
             root_focus,
-            search: Field::new(cx, "Search repositories, descriptions, languages…", false),
+            search: Field::new(cx, "Filter by name, description, topic, language", false),
             token: Field::new(cx, "ghp_… or github_pat_…", true),
             install_dir: Field::with_text(cx, install_dir, ""),
+            palette_field: Field::new(cx, "Jump to a repository or run a command", false),
             _tasks: vec![events, ticker],
         };
         if let Some(from) = &startup.updated_from {
@@ -290,7 +310,7 @@ impl App {
         if app.install_offer == Offer::None {
             app.start_normally();
         }
-        // (development aid for screenshots: AKULAV_START_PAGE=repos|maintenance|settings|repo)
+        // (development aid for screenshots: AKULAV_START_PAGE=repos|maintenance|settings|repo, AKULAV_START_PALETTE=1)
         match std::env::var("AKULAV_START_PAGE").as_deref() {
             Ok("repos") => app.page = Page::Repos,
             Ok("maintenance") => app.page = Page::Maintenance,
@@ -301,6 +321,9 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if std::env::var_os("AKULAV_START_PALETTE").is_some() {
+            app.open_palette(window);
         }
         app
     }
@@ -326,13 +349,16 @@ impl App {
                     self.apply_cache(cache);
                     self.enter_session(token, user, self.settings.sync_on_start);
                 }
-                None => {
-                    self.auth = Auth::SignedOut(Login { busy: true, ..Default::default() });
-                    jobs::sign_in_with_token(self.rt.handle(), self.bus.clone(), self.http.clone(), token);
-                }
+                None => self.sign_in_with_stored(token),
             },
             None => self.probe_gh_cli(),
         }
+    }
+
+    /// Sign in with the token from the keychain (again: the first time there was no network).
+    pub fn sign_in_with_stored(&mut self, token: String) {
+        self.auth = Auth::SignedOut(Login { busy: true, stored: Some(token.clone()), ..Default::default() });
+        jobs::sign_in_with_token(self.rt.handle(), self.bus.clone(), self.http.clone(), token);
     }
 
     pub fn probe_gh_cli(&mut self) {
@@ -348,6 +374,7 @@ impl App {
         self.repos = cache.repos;
         self.details = cache.details;
         self.synced_at = cache.synced_at;
+        self.touch();
     }
 
     fn enter_session(&mut self, token: String, user: User, sync: bool) {
@@ -357,6 +384,7 @@ impl App {
         self.auth = Auth::SignedIn(Session { api, user, id });
         self.page = Page::Overview;
         self.history.clear();
+        self.touch();
         if sync || self.repos.is_empty() {
             self.start_sync(false);
         }
@@ -393,13 +421,19 @@ impl App {
         jobs::sync(self.rt.handle(), self.bus.clone(), api, id, self.details.clone(), force, self.sync.cancel.clone());
     }
 
+    /// Forget the answers kept for conditional requests, on disk and in a sync that is still running.
+    fn drop_http_cache(&mut self) {
+        self.http_cache.retire();
+        self.http_cache = Arc::new(HttpCache::open(&self.root));
+    }
+
     pub fn sign_out(&mut self) {
         self.sync.cancel.store(true, Ordering::Relaxed);
         self.sync = SyncState::default();
         if !demo::enabled() {
             auth::store::clear(&self.root);
             Cache::clear(&self.root);
-            HttpCache::clear(&self.root);
+            self.drop_http_cache();
         }
         self.repos.clear();
         self.details.clear();
@@ -408,18 +442,36 @@ impl App {
         self.auth = Auth::SignedOut(Login::default());
         self.page = Page::Overview;
         self.history.clear();
+        self.search.clear();
+        self.list.filter = Filter::All;
+        self.list.selected = 0;
+        self.palette = None;
+        self.touch();
         self.probe_gh_cli();
-        self.toast(ToastKind::Info, "Signed out", "Your token and cached data were removed from this computer.");
+        let body = if demo::enabled() { "Demo mode: nothing was removed." } else { "Your token and cached data were removed from this computer." };
+        self.toast(ToastKind::Info, "Signed out", body);
     }
 
     pub fn clear_cache(&mut self) {
+        if demo::enabled() {
+            self.toast(ToastKind::Info, "Demo mode", "There is no cache to clear.");
+            return;
+        }
+        let Auth::SignedIn(s) = &self.auth else { return };
+        // A sync that is still running started from the old data: stop it, and take a new session
+        // number so that what it still reports is ignored.
+        self.sync.cancel.store(true, Ordering::Relaxed);
+        self.sync = SyncState::default();
+        let (old, user) = (s.api.clone(), s.user.clone());
         Cache::clear(&self.root);
-        HttpCache::clear(&self.root);
-        self.http_cache = Arc::new(HttpCache::open(&self.root));
+        self.drop_http_cache();
+        let id = self.next_session;
+        self.next_session += 1;
+        self.auth = Auth::SignedIn(Session { api: Arc::new(old.with_new_cache(self.http_cache.clone())), user, id });
         self.details.clear();
         self.commit_history.clear();
         self.synced_at = None;
-        // (the session's client keeps the old in-memory cache; the forced sync asks for everything again)
+        self.touch();
         self.start_sync(true);
         self.toast(ToastKind::Info, "Cache cleared", "Everything is read from GitHub again.");
     }
@@ -439,8 +491,10 @@ impl App {
         });
     }
 
+    /// A setting changed: saved within a second, and the numbers may count other repositories now.
     pub fn mark_dirty(&mut self) {
         self.settings_dirty = true;
+        self.touch();
     }
 
     pub fn save_settings_now(&mut self) {
@@ -467,11 +521,19 @@ impl App {
     }
 
     pub fn toast(&mut self, kind: ToastKind, title: impl Into<String>, body: impl Into<String>) {
-        let body = crate::backend::github::redact(&body.into());
-        self.toasts.push(Toast { kind, title: title.into(), body, created: Instant::now(), repo: None });
-        if self.toasts.len() > 4 {
+        self.push_toast(kind, title.into(), body.into(), None);
+    }
+
+    fn push_toast(&mut self, kind: ToastKind, title: String, body: String, repo: Option<u64>) {
+        self.toasts.push(Toast { kind, title, body: redact(&body), created: Instant::now(), repo });
+        if self.toasts.len() > MAX_TOASTS {
             self.toasts.remove(0);
         }
+    }
+
+    /// Whether the update dialog is on screen (it needs an update to talk about).
+    fn update_dialog_open(&self) -> bool {
+        self.show_update_dialog && self.update.info().is_some()
     }
 
     // -----------------------------------------------------------------------------------------
@@ -500,22 +562,6 @@ impl App {
         self.repos.iter().find(|r| r.id == id)
     }
 
-    pub fn attention_count(&self) -> usize {
-        let now = Utc::now();
-        self.counted()
-            .into_iter()
-            .filter(|r| !r.archived && matches!(stats::freshness(r, self.details.get(&r.id), now), Freshness::Stale | Freshness::Dormant))
-            .count()
-    }
-
-    /// Repositories whose default branch's newest commit has failing checks.
-    pub fn failing(&self) -> Vec<&Repo> {
-        self.repos
-            .iter()
-            .filter(|r| !r.archived && self.details.get(&r.id).and_then(|d| d.ci.as_ref()).is_some_and(|c| c.state == CiState::Failing))
-            .collect()
-    }
-
     /// Avatar image for `url`, fetched on first use.
     pub fn avatar(&mut self, url: &str) -> Option<Arc<Image>> {
         if url.is_empty() {
@@ -534,6 +580,10 @@ impl App {
 
     pub fn open_repo(&mut self, id: u64) {
         self.go(Page::Repo(id));
+    }
+
+    /// Read a repository's commits unless the ones at hand are of its newest push.
+    fn ensure_history(&mut self, id: u64) {
         let pushed = self.repo(id).and_then(|r| r.pushed_at);
         let fresh = match self.commit_history.get(&id) {
             Some(Loadable::Loading) => true,
@@ -554,27 +604,56 @@ impl App {
             self.commit_history.insert(id, Loadable::Ready(demo::history(&r)));
             return;
         }
-        self.commit_history.insert(id, Loadable::Loading);
+        // (an older history stays on screen until the new one is here)
+        if !matches!(self.commit_history.get(&id), Some(Loadable::Ready(_))) {
+            self.commit_history.insert(id, Loadable::Loading);
+        }
         jobs::history(self.rt.handle(), self.bus.clone(), api, session, r);
     }
 
     pub fn go(&mut self, page: Page) {
         if self.page != page {
-            self.history.push(self.page);
+            self.history.push((self.page, self.page_scroll.offset()));
             if self.history.len() > 50 {
                 self.history.remove(0);
             }
-            self.page = page;
-            self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.show(page, Point::default());
         }
     }
 
     pub fn back(&mut self) {
-        if let Some(p) = self.history.pop() {
-            self.page = p;
+        if let Some((page, scroll)) = self.history.pop() {
+            self.show(page, scroll);
         } else if matches!(self.page, Page::Repo(_)) {
-            self.page = Page::Repos;
+            self.show(Page::Repos, Point::default());
         }
+    }
+
+    fn show(&mut self, page: Page, scroll: Point<Pixels>) {
+        self.page = page;
+        self.page_scroll.set_offset(scroll);
+        if let Page::Repo(id) = page {
+            self.ensure_history(id);
+        }
+    }
+
+    /// The repository list, filtered.
+    pub fn show_filter(&mut self, filter: Filter) {
+        self.list.filter = filter;
+        self.go(Page::Repos);
+        self.select_row(0);
+    }
+
+    /// Move the list's selection, kept within the list and in view.
+    pub fn select_row(&mut self, i: usize) {
+        self.list.selected = i.min(self.visible_repos().len().saturating_sub(1));
+        self.list.scroll.scroll_to_item(self.list.selected, if i == 0 { ScrollStrategy::Top } else { ScrollStrategy::Center });
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window) {
+        self.go(Page::Repos);
+        self.search.select_all();
+        window.focus(&self.search.focus);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -591,8 +670,9 @@ impl App {
             self.check_updates(false);
         }
         // (redraw: a toast went, or the "synced … ago" line may read differently each minute)
-        let minute = chrono::Utc::now().timestamp() % 60 == 0;
-        if before != self.toasts.len() || minute {
+        let minute = Utc::now().timestamp() / 60;
+        if before != self.toasts.len() || minute != self.minute {
+            self.minute = minute;
             cx.notify();
         }
     }
@@ -626,40 +706,44 @@ impl App {
                         self.synced_at = None;
                     }
                 }
-                self.token.text.clear();
+                self.token.clear();
                 let name = user.name.clone().unwrap_or_else(|| user.login.clone());
                 self.enter_session(token, user, true);
                 self.toast(ToastKind::Success, format!("Welcome, {name}"), "Fetching your repositories…");
             }
             Event::SignInFailed(e) => {
-                if let Some(l) = self.login_mut() {
-                    l.busy = false;
-                    l.device = None;
-                    l.error = Some(crate::backend::github::redact(&e));
+                let refused = is_unauthorized(&e);
+                let root = self.root.clone();
+                let Some(l) = self.login_mut() else { return };
+                l.busy = false;
+                l.device = None;
+                l.error = Some(redact(&e));
+                // The saved token itself was refused: it won't work next time either.
+                if refused && l.stored.take().is_some() {
+                    auth::store::clear(&root);
+                }
+                if l.gh_token.is_none() {
+                    self.probe_gh_cli();
                 }
             }
             Event::Repos { session, repos } if Some(session) == current => {
                 let ids: std::collections::HashSet<u64> = repos.iter().map(|r| r.id).collect();
                 self.details.retain(|id, _| ids.contains(id));
                 self.repos = repos;
+                self.touch();
             }
             Event::Details { session, id, details } if Some(session) == current => {
                 // A repository whose checks just turned red: say so (once per change).
                 let was = self.details.get(&id).and_then(|d| d.ci.as_ref()).map(|c| c.state);
                 let now = details.ci.as_ref().map(|c| c.state);
                 if self.settings.ci_alerts && now == Some(CiState::Failing) && was.is_some_and(|w| w != CiState::Failing) {
-                    if let Some(r) = self.repo(id) {
-                        let name = r.full_name.clone();
-                        self.toasts.push(Toast {
-                            kind: ToastKind::Error,
-                            title: "CI is failing".into(),
-                            body: format!("{name}: the newest commit's checks failed. Click to open it."),
-                            created: Instant::now(),
-                            repo: Some(id),
-                        });
+                    if let Some(name) = self.repo(id).filter(|r| !r.archived).map(|r| r.full_name.clone()) {
+                        let body = format!("{name}: the newest commit's checks failed. Click to open it.");
+                        self.push_toast(ToastKind::Error, "CI is failing".into(), body, Some(id));
                     }
                 }
                 self.details.insert(id, details);
+                self.touch();
             }
             Event::SyncProgress { session, done, total } if Some(session) == current => {
                 self.sync.done = done;
@@ -669,14 +753,18 @@ impl App {
                 self.sync.running = false;
                 self.synced_at = Some(Utc::now());
                 if !errors.is_empty() {
-                    self.toast(ToastKind::Warning, format!("{} repositories could not be read", errors.len()), errors[0].clone());
+                    self.toast(ToastKind::Warning, format!("{} could not be read", super::charts::plural_of(errors.len() as u64, "repository", "repositories")), errors[0].clone());
                 }
-                self.sync.errors = errors;
+                self.sync.errors = errors.iter().map(|e| redact(e)).collect();
                 self.save_cache();
+                // A push that came with this sync: its commits belong on the open page.
+                if let Page::Repo(id) = self.page {
+                    self.ensure_history(id);
+                }
             }
             Event::SyncFailed { session, error } if Some(session) == current => {
                 self.sync.running = false;
-                if error.contains("401") {
+                if is_unauthorized(&error) {
                     self.sign_out();
                     if let Some(l) = self.login_mut() {
                         l.error = Some("Your GitHub sign-in expired or was revoked. Sign in again.".into());
@@ -685,31 +773,41 @@ impl App {
                     // Keep what was read before the failure (the sync time stays as it was).
                     self.save_cache();
                     self.toast(ToastKind::Error, "Sync failed", error.clone());
-                    self.sync.error = Some(error);
+                    self.sync.error = Some(redact(&error));
                 }
             }
             Event::History { session, id, result } if Some(session) == current => {
-                self.commit_history.insert(
-                    id,
-                    match result {
-                        Ok(c) => Loadable::Ready(c),
-                        Err(e) => Loadable::Failed(e),
-                    },
-                );
+                match result {
+                    Ok(h) => {
+                        self.commit_history.insert(id, Loadable::Ready(h));
+                    }
+                    // (an older history that is still shown beats an error)
+                    Err(_) if matches!(self.commit_history.get(&id), Some(Loadable::Ready(_))) => {}
+                    Err(e) => {
+                        self.commit_history.insert(id, Loadable::Failed(redact(&e)));
+                    }
+                }
             }
             Event::Avatar { url, bytes } => {
                 let slot = bytes
                     .map(|b| {
-                        let fmt = if b.starts_with(&[0x89, b'P', b'N', b'G']) { ImageFormat::Png } else { ImageFormat::Jpeg };
+                        let fmt = match b.as_slice() {
+                            [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
+                            [b'G', b'I', b'F', ..] => ImageFormat::Gif,
+                            [b'R', b'I', b'F', b'F', ..] => ImageFormat::Webp,
+                            _ => ImageFormat::Jpeg,
+                        };
                         AvatarSlot::Ready(Arc::new(Image::from_bytes(fmt, b)))
                     })
                     .unwrap_or(AvatarSlot::Failed);
                 self.avatars.insert(url, slot);
             }
+            // (a check that ends after its update was started has nothing to add)
+            Event::UpdateChecked { .. } if matches!(self.update, UpdateState::Downloading { .. } | UpdateState::Ready { .. }) => return,
             Event::UpdateChecked { manual, result } => match result {
                 Ok(Some(info)) => {
                     if !matches!(&self.update, UpdateState::Available(i) if i.version == info.version) {
-                        self.toast(ToastKind::Info, format!("Version {} is available", info.version), "Update in one click from the sidebar.");
+                        self.toast(ToastKind::Info, format!("Version {} is available", info.version), "Update in one click from the status bar.");
                     }
                     self.update = UpdateState::Available(info);
                     if manual {
@@ -723,7 +821,7 @@ impl App {
                 }
                 Err(e) => {
                     if manual {
-                        self.update = UpdateState::Failed { info: None, error: e };
+                        self.update = UpdateState::Failed { info: None, error: redact(&e) };
                     }
                 }
             },
@@ -741,7 +839,7 @@ impl App {
             }
             Event::UpdateFailed(error) => {
                 let info = self.update.info().cloned();
-                self.update = UpdateState::Failed { info, error };
+                self.update = UpdateState::Failed { info, error: redact(&error) };
             }
             // Events from an older session (signed out meanwhile).
             _ => return,
@@ -760,41 +858,28 @@ impl App {
             Some(FieldId::Token)
         } else if self.install_dir.focus.is_focused(window) {
             Some(FieldId::InstallDir)
+        } else if self.palette_field.focus.is_focused(window) {
+            Some(FieldId::Palette)
         } else {
             None
+        }
+    }
+
+    /// Whether the focused field is one that's on screen (a page change leaves the focus behind).
+    fn field_on_screen(&self, f: FieldId) -> bool {
+        match f {
+            FieldId::Search => self.session().is_some() && self.page == Page::Repos,
+            FieldId::Token => self.session().is_none(),
+            FieldId::InstallDir => self.install_offer != Offer::None,
+            FieldId::Palette => self.palette.is_some(),
         }
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let cmd = k.modifiers.control || k.modifiers.platform;
-        let field = self.focused_field(window);
-        if let Some(f) = field {
-            let target = match f {
-                FieldId::Search => &mut self.search,
-                FieldId::Token => &mut self.token,
-                FieldId::InstallDir => &mut self.install_dir,
-            };
-            let paste = if cmd && k.key == "v" { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
-            if target.key(k, paste) {
-                if f == FieldId::Search {
-                    self.list.selected = 0;
-                }
-                cx.notify();
-                return;
-            }
-            match k.key.as_str() {
-                "enter" if f == FieldId::Token => return self.sign_in_with_pasted(cx),
-                "escape" => {
-                    window.focus(&self.root_focus);
-                    cx.notify();
-                    return;
-                }
-                "down" | "up" | "enter" | "pagedown" | "pageup" if f == FieldId::Search => {}
-                _ => return,
-            }
-        }
-        if self.confirm.is_some() || self.show_update_dialog {
+        // A dialog comes first: nothing behind it gets the key.
+        if self.confirm.is_some() || self.update_dialog_open() {
             if k.key == "escape" {
                 self.confirm = None;
                 self.show_update_dialog = false;
@@ -802,52 +887,85 @@ impl App {
             }
             return;
         }
+        if self.palette.is_some() {
+            return self.palette_key(k, window, cx);
+        }
+        let field = self.focused_field(window).filter(|f| self.field_on_screen(*f));
+        if let Some(f) = field {
+            let target = match f {
+                FieldId::Search => &mut self.search,
+                FieldId::Token => &mut self.token,
+                FieldId::InstallDir => &mut self.install_dir,
+                FieldId::Palette => return,
+            };
+            match target.key(k, cx) {
+                Edit::Ignored => {}
+                edit => {
+                    if f == FieldId::Search && edit == Edit::Changed {
+                        self.select_row(0);
+                    }
+                    return cx.notify();
+                }
+            }
+            match k.key.as_str() {
+                "enter" if f == FieldId::Token => return self.sign_in_with_pasted(cx),
+                // Esc clears a search first, then leaves it.
+                "escape" if f == FieldId::Search && !self.search.text().is_empty() => {
+                    self.search.clear();
+                    self.select_row(0);
+                    return cx.notify();
+                }
+                "escape" => {
+                    window.focus(&self.root_focus);
+                    return cx.notify();
+                }
+                _ => {}
+            }
+        }
         if self.session().is_none() {
             return;
         }
-        match (cmd, k.modifiers.alt, k.key.as_str()) {
+        let typing = field.is_some();
+        let (alt, list) = (k.modifiers.alt, self.page == Page::Repos);
+        let row = self.list.selected;
+        match (cmd, alt, k.key.as_str()) {
             (true, _, "1") => self.go(Page::Overview),
             (true, _, "2") => self.go(Page::Repos),
             (true, _, "3") => self.go(Page::Maintenance),
-            (true, _, "4") => self.go(Page::Settings),
-            (true, _, "f") | (true, _, "k") => {
-                self.go(Page::Repos);
-                window.focus(&self.search.focus);
-            }
-            (false, false, "/") if field.is_none() => {
-                self.go(Page::Repos);
-                window.focus(&self.search.focus);
-            }
-            (false, false, "pagedown") if self.page == Page::Repos => {
-                self.list.selected += 10;
-                self.list.scroll.scroll_to_item(self.list.selected, gpui::ScrollStrategy::Center);
-            }
-            (false, false, "pageup") if self.page == Page::Repos => {
-                self.list.selected = self.list.selected.saturating_sub(10);
-                self.list.scroll.scroll_to_item(self.list.selected, gpui::ScrollStrategy::Center);
-            }
+            (true, _, "4" | ",") => self.go(Page::Settings),
+            (true, _, "k" | "p") => self.open_palette(window),
+            (true, _, "f") => self.focus_search(window),
+            (false, false, "/") if !typing => self.focus_search(window),
             (true, _, "r") => self.start_sync(k.modifiers.shift),
             (false, _, "f5") => self.start_sync(k.modifiers.shift),
             (_, true, "left") => self.back(),
-            (false, false, "backspace") | (false, false, "escape") if field.is_none() => self.back(),
-            (false, false, "down") if self.page == Page::Repos => {
-                self.list.selected += 1;
-                self.list.scroll.scroll_to_item(self.list.selected, gpui::ScrollStrategy::Center);
-            }
-            (false, false, "up") if self.page == Page::Repos => {
-                self.list.selected = self.list.selected.saturating_sub(1);
-                self.list.scroll.scroll_to_item(self.list.selected, gpui::ScrollStrategy::Center);
-            }
-            (false, false, "enter") if self.page == Page::Repos => {
-                if let Some(id) = self.visible_repos().get(self.list.selected).map(|r| r.id) {
+            (false, false, "backspace" | "escape") if !typing => self.back(),
+            (false, false, "down") if list => self.select_row(row + 1),
+            (false, false, "up") if list => self.select_row(row.saturating_sub(1)),
+            (false, false, "j") if list && !typing => self.select_row(row + 1),
+            (false, false, "k") if list && !typing => self.select_row(row.saturating_sub(1)),
+            (false, false, "pagedown") if list => self.select_row(row + 10),
+            (false, false, "pageup") if list => self.select_row(row.saturating_sub(10)),
+            (false, false, "home") if list && !typing => self.select_row(0),
+            (false, false, "end") if list && !typing => self.select_row(usize::MAX),
+            (false, false, "enter") if list => {
+                if let Some(id) = self.visible_repos().get(row).map(|r| r.id) {
                     self.open_repo(id);
                 }
             }
-            (false, false, "o") if field.is_none() => {
+            (false, false, "o") if !typing => {
+                let url = match self.page {
+                    Page::Repo(id) => self.repo(id).map(|r| r.html_url.clone()),
+                    Page::Repos => self.visible_repos().get(row).map(|r| r.html_url.clone()),
+                    _ => None,
+                };
+                if let Some(url) = url {
+                    super::widgets::open_url(&url);
+                }
+            }
+            (false, false, "c") if !typing => {
                 if let Page::Repo(id) = self.page {
-                    if let Some(r) = self.repo(id) {
-                        super::widgets::open_url(&r.html_url);
-                    }
+                    self.copy_clone_url(id, cx);
                 }
             }
             _ => return,
@@ -855,8 +973,17 @@ impl App {
         cx.notify();
     }
 
+    pub fn copy_clone_url(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(url) = self.repo(id).map(|r| r.clone_url.clone()).filter(|u| !u.is_empty()) else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+        self.toast(ToastKind::Success, "Clone URL copied", url);
+    }
+
     pub fn sign_in_with_pasted(&mut self, cx: &mut Context<Self>) {
-        let t = self.token.text.trim().to_string();
+        if self.login_state().is_some_and(|l| l.busy) {
+            return;
+        }
+        let t = self.token.text().trim().to_string();
         if !auth::looks_like_token(&t) {
             if let Some(l) = self.login_mut() {
                 l.error = Some("That doesn't look like a GitHub token (they start with ghp_ or github_pat_).".into());
@@ -883,6 +1010,10 @@ impl App {
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::for_appearance(window.appearance());
+        // A field that left the screen must not go on taking the keys.
+        if self.focused_field(window).is_some_and(|f| !self.field_on_screen(f)) {
+            window.focus(&self.root_focus);
+        }
         let body = if self.install_offer != Offer::None {
             self.install_screen(t, window, cx).into_any_element()
         } else if self.session().is_none() {
@@ -895,18 +1026,32 @@ impl Render for App {
                 Page::Repo(id) => self.repo_page(id, t, window, cx),
                 Page::Settings => self.settings_page(t, window, cx),
             };
-            div().size_full().flex().child(self.sidebar(t, window, cx)).child(div().flex_1().h_full().min_w(px(0.)).child(page)).into_any_element()
+            let content = div().relative().flex_1().h_full().min_w(px(0.)).child(page).children(self.sync_progress(t));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h(px(0.)).flex().child(self.sidebar(t, window, cx)).child(content))
+                .child(self.status_bar(t, cx))
+                .into_any_element()
         };
         div()
             .id("root")
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|app, _, _, cx| {
+                    app.back();
+                    cx.notify();
+                }),
+            )
             .size_full()
             .relative()
             .bg(t.bg)
             .font_family(super::theme::FONT)
             .text_color(t.text)
-            .text_size(px(13.5))
+            .text_size(px(13.))
             .child(body)
             .children(self.overlays(t, window, cx))
     }

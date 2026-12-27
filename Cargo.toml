@@ -47,6 +47,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["net"] }
 
 [profile.release]
 opt-level = 3

@@ -12,7 +12,7 @@ use futures::StreamExt;
 use tokio::runtime::Handle;
 
 use super::auth::{self, DeviceCode};
-use super::github::{Api, Details, History, Repo, User};
+use super::github::{is_rate_limited, is_unauthorized, Api, Details, History, Repo, User};
 use super::install;
 use super::update::{self, UpdateInfo};
 
@@ -124,15 +124,11 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
         // GraphQL queries (25 repositories each), so CI turning red shows without a push.
         let mut errors = Vec::new();
         let summaries = match api.summaries(&repos).await {
-            Ok(s) => s,
-            Err(e) => {
-                let msg = format!("{e:#}");
-                if msg.contains("rate limit") || msg.contains("401") {
-                    return bus.send(Event::SyncFailed { session, error: msg });
-                }
-                errors.push(format!("summaries: {msg}"));
-                HashMap::new()
+            Ok((s, failed)) => {
+                errors.extend(failed);
+                s
             }
+            Err(e) => return bus.send(Event::SyncFailed { session, error: format!("{e:#}") }),
         };
         let mut todo = Vec::new();
         for r in repos {
@@ -141,7 +137,7 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
             } else if let (Some(prev), Some(s)) = (cached.get(&r.id), summaries.get(&r.id)) {
                 let mut d = prev.clone();
                 s.apply(&mut d);
-                if d.ci != prev.ci || d.commit_count != prev.commit_count || d.last_commit != prev.last_commit {
+                if d.ci != prev.ci || d.commit_count != prev.commit_count || d.last_commit != prev.last_commit || d.languages != prev.languages {
                     bus.send(Event::Details { session, id: r.id, details: d });
                 }
             }
@@ -156,12 +152,19 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
                 break;
             }
             if round > 0 {
-                tokio::time::sleep(Duration::from_secs(3 + round as u64 * 2)).await;
+                // (in short steps, so signing out or quitting doesn't wait for it)
+                for _ in 0..(3 + round * 2) * 4 {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
             }
-            let results: Vec<(Repo, anyhow::Result<Details>)> = futures::stream::iter(todo.drain(..))
-                .map(|repo| {
+            // (what each request starts from is taken before the stream runs; `prev` changes as answers come)
+            let batch: Vec<(Repo, Option<Details>)> = todo.drain(..).map(|r| (r.clone(), prev.get(&r.id).cloned())).collect();
+            let mut results = futures::stream::iter(batch)
+                .map(|(repo, p)| {
                     let api = api.clone();
-                    let p = prev.get(&repo.id).cloned();
                     let summary = summaries.get(&repo.id).cloned();
                     let (bus, done, cancel) = (&bus, &done, &cancel);
                     async move {
@@ -176,10 +179,9 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
                         (repo, r)
                     }
                 })
-                .buffer_unordered(CONCURRENCY)
-                .collect()
-                .await;
-            for (repo, r) in results {
+                .buffer_unordered(CONCURRENCY);
+            // Every repository shows as soon as it is read, not when the whole round is done.
+            while let Some((repo, r)) = results.next().await {
                 match r {
                     Ok(d) => {
                         if d.stats_pending && round < PENDING_ROUNDS {
@@ -190,7 +192,9 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
-                        if msg.contains("rate limit") || msg.contains("401") {
+                        if is_rate_limited(&msg) || is_unauthorized(&msg) {
+                            // (what was read is kept: the next sync gets it for free)
+                            save_answers(&api, &cancel).await;
                             return bus.send(Event::SyncFailed { session, error: msg });
                         }
                         if msg != "cancelled" {
@@ -200,10 +204,24 @@ pub fn sync(rt: &Handle, bus: Bus, api: Arc<Api>, session: u64, cached: HashMap<
                 }
             }
         }
-        let cache = api.cache.clone();
-        let _ = tokio::task::spawn_blocking(move || cache.save()).await;
+        // Signed out or started over meanwhile: nobody is waiting for this one.
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        save_answers(&api, &cancel).await;
         bus.send(Event::SyncDone { session, errors });
     });
+}
+
+/// Write GitHub's answers (ETags) to disk, unless the sync was cancelled.
+async fn save_answers(api: &Api, cancel: &AtomicBool) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let cache = api.cache.clone();
+    if let Ok(Err(e)) = tokio::task::spawn_blocking(move || cache.save()).await {
+        eprintln!("could not save GitHub's answers: {e}");
+    }
 }
 
 /// Commit history with per-commit line changes.

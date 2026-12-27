@@ -1,12 +1,16 @@
-//! Per-repository numbers the pages draw from, computed once per frame.
+//! What the pages draw from, computed when the data changes (or a minute passes) and shared between
+//! frames: hovering a row redraws the window, which must not add up every repository again.
+
+use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
 
-use super::app::App;
+use super::app::{App, Filter};
+use super::repos::{matches_filter, matches_search, sort};
 use crate::backend::github::{CiState, Repo};
-use crate::backend::stats::{self, Freshness};
+use crate::backend::settings::SortKey;
+use crate::backend::stats::{self, Freshness, Totals};
 
-#[derive(Clone)]
 pub struct RepoInfo {
     pub id: u64,
     pub name: String,
@@ -15,6 +19,7 @@ pub struct RepoInfo {
     pub owned: bool,
     pub description: Option<String>,
     pub language: Option<String>,
+    pub topics: Vec<String>,
     pub private: bool,
     pub fork: bool,
     pub archived: bool,
@@ -33,8 +38,45 @@ pub struct RepoInfo {
     pub html_url: String,
 }
 
+impl RepoInfo {
+    pub fn needs_attention(&self) -> bool {
+        !self.archived && matches!(self.fresh, Freshness::Stale | Freshness::Dormant)
+    }
+    pub fn failing(&self) -> bool {
+        !self.archived && self.ci == Some(CiState::Failing)
+    }
+}
+
+pub struct Derived {
+    /// The minute it was computed in: ages move on.
+    minute: i64,
+    /// Every repository, most recent commit first.
+    pub all: Vec<Rc<RepoInfo>>,
+    /// Those counted in the overview and maintenance pages (per the settings), same order.
+    pub counted: Vec<Rc<RepoInfo>>,
+    pub totals: Totals,
+    /// How many of `counted` need attention.
+    pub attention: usize,
+    /// How many of `all` have failing checks.
+    pub failing: usize,
+}
+
+/// The repository list as last shown, and the question it answers.
+pub struct Visible {
+    query: String,
+    filter: Filter,
+    sort: (SortKey, bool),
+    rows: Rc<Vec<Rc<RepoInfo>>>,
+}
+
 impl App {
-    pub fn info(&self, r: &Repo, now: DateTime<Utc>) -> RepoInfo {
+    /// The repositories, their details or a setting changed.
+    pub fn touch(&mut self) {
+        self.derived = None;
+        self.visible = None;
+    }
+
+    fn info(&self, r: &Repo, now: DateTime<Utc>) -> RepoInfo {
         let d = self.details.get(&r.id);
         let last = stats::last_activity(r, d);
         let days = stats::days_since(last, now);
@@ -48,6 +90,7 @@ impl App {
             owned: self.is_owned(r),
             description: r.description.clone(),
             language: r.language.clone(),
+            topics: r.topics.clone(),
             private: r.private,
             fork: r.fork,
             archived: r.archived,
@@ -66,7 +109,43 @@ impl App {
         }
     }
 
-    pub fn infos<'a>(&self, repos: impl IntoIterator<Item = &'a Repo>, now: DateTime<Utc>) -> Vec<RepoInfo> {
-        repos.into_iter().map(|r| self.info(r, now)).collect()
+    pub fn derived(&mut self) -> Rc<Derived> {
+        let now = Utc::now();
+        let minute = now.timestamp() / 60;
+        if let Some(d) = self.derived.as_ref().filter(|d| d.minute == minute) {
+            return d.clone();
+        }
+        let mut all: Vec<Rc<RepoInfo>> = self.repos.iter().map(|r| Rc::new(self.info(r, now))).collect();
+        sort(&mut all, SortKey::LastCommit, true);
+        let counted_repos = self.counted();
+        let ids: std::collections::HashSet<u64> = counted_repos.iter().map(|r| r.id).collect();
+        let counted: Vec<Rc<RepoInfo>> = all.iter().filter(|r| ids.contains(&r.id)).cloned().collect();
+        let d = Rc::new(Derived {
+            minute,
+            totals: stats::totals(counted_repos, &self.details, now),
+            attention: counted.iter().filter(|r| r.needs_attention()).count(),
+            failing: all.iter().filter(|r| r.failing()).count(),
+            all,
+            counted,
+        });
+        self.derived = Some(d.clone());
+        self.visible = None;
+        d
+    }
+
+    /// The repository list as shown: search, filter and sort applied.
+    pub fn visible_repos(&mut self) -> Rc<Vec<Rc<RepoInfo>>> {
+        let d = self.derived();
+        let query = self.search.text().trim();
+        let (filter, order) = (self.list.filter, (self.settings.sort, self.settings.sort_desc));
+        if let Some(v) = self.visible.as_ref().filter(|v| v.query == query && v.filter == filter && v.sort == order) {
+            return v.rows.clone();
+        }
+        let query = query.to_string();
+        let mut rows: Vec<Rc<RepoInfo>> = d.all.iter().filter(|r| matches_filter(r, filter) && matches_search(r, &query)).cloned().collect();
+        sort(&mut rows, order.0, order.1);
+        let rows = Rc::new(rows);
+        self.visible = Some(Visible { query, filter, sort: order, rows: rows.clone() });
+        rows
     }
 }

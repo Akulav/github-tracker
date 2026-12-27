@@ -1,57 +1,60 @@
-//! Overview: totals, activity over the year, languages, freshness, what's active, what needs attention, and
-//! failing CI. Also the page frame and the small repository rows the other pages share.
+//! Overview: totals, failing CI, activity over the year, languages, what needs attention and what's active.
+//! Also the page frame and the small repository rows the other pages share.
 
 use chrono::Utc;
 use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, Hsla, Window};
 
-use super::app::{App, Page};
+use super::app::{App, Filter, Page};
 use super::charts;
 use super::derive::RepoInfo;
+use super::icons::Icon;
 use super::theme::{language_color, Theme};
-use super::widgets::{card, card_head, chip, dot, empty_state, page_header, stat_tile};
+use super::widgets::{button, button_with, dot, empty_state, list_panel, muted, page_bar, panel, spacer, stat_strip, Kind, OneLine};
 use crate::backend::github::CiState;
 use crate::backend::stats::{self, Freshness};
 
-/// A page: scrolls, keeps a readable width, the same padding everywhere.
-pub fn page(app: &App, id: &'static str, content: Div) -> AnyElement {
+/// A page: its bar stays, the rest scrolls and keeps a readable width.
+pub fn page(app: &App, id: &'static str, bar: Div, content: Div) -> AnyElement {
     div()
-        .id(id)
         .size_full()
-        .overflow_y_scroll()
-        .track_scroll(&app.page_scroll)
-        .child(div().w_full().max_w(px(1280.)).mx_auto().p(px(28.)).flex().flex_col().gap(px(18.)).child(content))
+        .flex()
+        .flex_col()
+        .child(bar)
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(&app.page_scroll)
+                .child(content.w_full().max_w(px(1320.)).mx_auto().p(px(16.)).flex().flex_col().gap(px(12.))),
+        )
         .into_any_element()
 }
 
-pub fn row2(a: impl IntoElement, b: impl IntoElement) -> Div {
-    div().flex().flex_wrap().gap(px(18.)).child(div().flex_1().min_w(px(360.)).flex().flex_col().child(a)).child(div().flex_1().min_w(px(360.)).flex().flex_col().child(b))
+pub fn row2(a: Div, b: Div) -> Div {
+    let half = |d: Div| div().flex_1().min_w(px(340.)).flex().flex_col().child(d);
+    div().flex().flex_wrap().gap(px(12.)).child(half(a)).child(half(b))
 }
 
-/// One repository in a short list: clickable, name and a note, something on the right.
+/// One repository in a short list, on one line: name, a note, something on the right.
 pub fn mini_row(t: Theme, cx: &mut Context<App>, key: (&'static str, usize), r: &RepoInfo, right: String, right_color: gpui::Rgba, sub: String) -> impl IntoElement {
     let id = r.id;
     let hover = t.surface2;
     div()
         .id(key)
+        .h(px(28.))
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(8.))
         .px(px(8.))
-        .py(px(7.))
-        .rounded(px(10.))
+        .rounded(px(5.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(dot(t.freshness(r.fresh), 8.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .child(div().font_weight(FontWeight::MEDIUM).whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.name.clone()))
-                .child(div().text_size(px(12.)).text_color(t.text3).child(sub)),
-        )
-        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(right_color).child(right))
+        .child(dot(t.freshness(r.fresh), 7.))
+        .child(div().flex_none().max_w(gpui::relative(0.6)).one_line().font_weight(FontWeight::MEDIUM).child(r.name.clone()))
+        .child(div().flex_1().min_w(px(0.)).one_line().text_size(px(12.)).text_color(t.text3).child(sub))
+        .child(div().flex_none().text_size(px(12.)).text_color(right_color).child(right))
         .on_click(cx.listener(move |app, _, _, cx| {
             app.open_repo(id);
             cx.notify();
@@ -67,132 +70,122 @@ pub fn top_languages(langs: &[(String, u64)], n: usize) -> Vec<(String, u64, Hsl
     out
 }
 
+pub fn open_issues(n: u64) -> String {
+    charts::plural(n, "open issue")
+}
+
 impl App {
     pub fn overview_page(&mut self, t: Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Utc::now();
-        let counted: Vec<_> = self.counted().into_iter().cloned().collect();
-        let totals = stats::totals(counted.iter(), &self.details, now);
-        let infos = self.infos(counted.iter(), now);
-        let user = self.session().map(|s| s.user.clone()).unwrap_or_default();
-        let first = user.name.as_deref().and_then(|n| n.split_whitespace().next()).unwrap_or(&user.login).to_string();
-        let synced = self.synced_at.map(|s| format!("synced {}", stats::ago(s, now))).unwrap_or_else(|| "not synced yet".into());
-
-        let mut content = div().flex().flex_col().gap(px(18.)).child(page_header(
-            t,
-            "Overview",
-            format!("Hey, {first}"),
-            Some(format!("{} repositories · {synced}", totals.repos)),
-        ));
-        if counted.is_empty() {
+        let d = self.derived();
+        let (totals, infos) = (&d.totals, &d.counted);
+        let top = page_bar(t, "Overview", charts::plural_of(totals.repos as u64, "repository", "repositories")).child(spacer()).child(
+            button_with("ov-sync", Some(Icon::Sync), "Sync", Kind::Secondary, !self.sync.running, t).on_click(cx.listener(|app, _, _, cx| {
+                app.start_sync(false);
+                cx.notify();
+            })),
+        );
+        if infos.is_empty() {
             let (title, body) = if self.sync.running {
-                ("Fetching your repositories…", "The first sync reads every repository's statistics; it takes a moment.")
+                ("Fetching your repositories", "The first sync reads every repository's statistics; it takes a moment.")
             } else {
-                ("No repositories yet", "Press F5 to sync, or check the filters in Settings.")
+                ("No repositories yet", "Press F5 to sync, or check what is counted in Settings.")
             };
-            return page(self, "overview", content.child(empty_state(t, title, body)));
+            return page(self, "overview", top, div().child(empty_state(t, title, body)));
         }
 
-        let lines = if totals.lines_estimated { format!("≈ {}", stats::compact(totals.lines)) } else { stats::compact(totals.lines) };
-        content = content.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(14.))
-                .child(stat_tile(t, "⑂", t.brand_a, totals.repos.to_string(), "Repositories", format!("{} private", totals.private)))
-                .child(stat_tile(t, "●", t.accent, stats::compact(totals.commits), "Commits", "on default branches"))
-                .child(stat_tile(t, "≡", t.info, lines, "Lines of code", if totals.lines_estimated { "some estimated from size" } else { "added minus removed" }))
-                .child(stat_tile(t, "★", t.warn, stats::compact(totals.stars), "Stars", format!("{} forks", stats::compact(totals.forks))))
-                .child(stat_tile(t, "↗", t.good, totals.commits_30d.to_string(), "Last 30 days", format!("{}-day streak", totals.streak))),
-        );
+        let lines = if totals.lines_estimated { format!("≈{}", stats::compact(totals.lines)) } else { stats::compact(totals.lines) };
+        let mut content = div().child(stat_strip(
+            t,
+            vec![
+                ("Repositories", totals.repos.to_string(), format!("{} private", totals.private), t.text),
+                ("Commits", stats::compact(totals.commits), "on default branches".into(), t.text),
+                ("Lines of code", lines, if totals.lines_estimated { "some estimated from size" } else { "added minus removed" }.into(), t.text),
+                ("Last 30 days", stats::grouped(totals.commits_30d as u64), format!("commits · {}-day streak", totals.streak), t.text),
+                ("Stars", stats::compact(totals.stars), charts::plural(totals.forks, "fork"), t.text),
+            ],
+        ));
 
         // Failing CI first: it's what most likely needs you today.
-        let failing: Vec<RepoInfo> = {
-            let ids: Vec<u64> = self.failing().iter().map(|r| r.id).collect();
-            infos.iter().filter(|i| ids.contains(&i.id)).cloned().collect()
-        };
+        let failing: Vec<_> = infos.iter().filter(|r| r.failing()).collect();
         if !failing.is_empty() {
-            let mut c = card(t).border_color(t.bad).child(card_head(t, "✕", "Failing CI", "the newest commit's checks failed on these default branches"));
-            for (i, r) in failing.iter().take(8).enumerate() {
+            let mut rows = div().flex().flex_col();
+            for (i, r) in failing.iter().take(6).enumerate() {
                 let sub = r.last.map(|l| format!("last commit {}", stats::ago(l, now))).unwrap_or_default();
-                c = c.child(mini_row(t, cx, ("fail", i), r, "failing".into(), t.bad, sub));
+                rows = rows.child(mini_row(t, cx, ("fail", i), r, "failing".into(), t.bad, sub));
             }
-            content = content.child(c);
-        }
-
-        let weekly = stats::weekly_from_grid(&totals.daily);
-        let langs = top_languages(&totals.languages, 7);
-        content = content.child(row2(
-            card(t)
-                .child(card_head(t, "↗", "Commit activity", "commits per week, last 12 months"))
-                .child(charts::week_bars(t, "wk", &weekly, totals.first_week, 120., t.accent)),
-            card(t)
-                .child(card_head(t, "</>", "Languages", "share of the code, by file size"))
-                .when(langs.is_empty(), |c| c.child(div().text_color(t.text3).child("No language data yet.")))
-                .when(!langs.is_empty(), |c| c.child(charts::stacked_bar(t, "lang", &langs, &|b| stats::bytes(b)))),
-        ));
-        content = content.child(
-            card(t)
-                .child(card_head(t, "▦", "Contribution calendar", "commits per day across all counted repositories"))
-                .child(charts::activity_panel(t, "heat", totals.first_week, &totals.daily, now, None)),
-        );
-
-        // Freshness buckets.
-        let segs: Vec<(String, u64, Hsla)> =
-            Freshness::ALL.iter().map(|f| (format!("{} · {}", f.label(), f.range()), totals.buckets[f.index()] as u64, t.freshness(*f).into())).collect();
-        let fresh_card = card(t)
-            .child(card_head(t, "◷", "Freshness", "time since each repository's last commit"))
-            .child(charts::stacked_bar(t, "fresh", &segs, &|n| format!("{n} repositories")));
-
-        let mut active: Vec<&RepoInfo> = infos.iter().filter(|r| r.commits_4w > 0).collect();
-        active.sort_by_key(|r| std::cmp::Reverse(r.commits_4w));
-        let mut active_card = card(t).child(card_head(t, "ϟ", "Most active", "commits in the last 4 weeks"));
-        if active.is_empty() {
-            active_card = active_card.child(div().text_color(t.text3).child("No commits in the last 4 weeks."));
-        }
-        for (i, r) in active.iter().take(6).enumerate() {
-            let sub = r.language.clone().unwrap_or_default();
-            active_card = active_card.child(mini_row(t, cx, ("active", i), r, charts::plural(r.commits_4w as u64, "commit"), t.accent, sub));
-        }
-        content = content.child(row2(fresh_card, active_card));
-
-        let mut attention: Vec<&RepoInfo> = infos.iter().filter(|r| !r.archived && matches!(r.fresh, Freshness::Stale | Freshness::Dormant)).collect();
-        attention.sort_by_key(|r| std::cmp::Reverse(r.attention));
-        let mut att = card(t).child(
-            div()
-                .flex()
-                .items_center()
-                .child(div().flex_1().child(card_head(t, "⚑", "Needs attention", "longest without a commit")))
-                .child(div().id("all-att").text_size(px(12.5)).text_color(t.info).cursor_pointer().child("See all →").on_click(cx.listener(|app, _, _, cx| {
-                    app.go(Page::Maintenance);
+            if failing.len() > 6 {
+                rows = rows.child(more("more-fail", failing.len() - 6, t).on_click(cx.listener(|app, _, _, cx| {
+                    app.show_filter(Filter::FailingCi);
                     cx.notify();
-                }))),
-        );
+                })));
+            }
+            content = content.child(list_panel(t, "Failing CI", "checks on the default branch's newest commit", rows).border_color(t.bad));
+        }
+
+        let mut attention: Vec<_> = infos.iter().filter(|r| r.needs_attention()).collect();
+        attention.sort_by_key(|r| std::cmp::Reverse(r.attention));
+        let mut att = div().flex().flex_col();
         if attention.is_empty() {
-            att = att.child(div().text_color(t.text3).child("Nothing needs you right now."));
+            att = att.child(muted(t, "Nothing needs you right now.").p(px(8.)));
         }
         for (i, r) in attention.iter().take(6).enumerate() {
-            let sub = format!("{} · {} open issues", r.fresh.label(), r.open_issues);
             let right = r.days.map(stats::short_age).unwrap_or_default();
+            let sub = if r.open_issues > 0 { open_issues(r.open_issues) } else { String::new() };
             att = att.child(mini_row(t, cx, ("att", i), r, right, t.freshness(r.fresh), sub));
         }
-        let ci_counts = infos.iter().fold((0, 0, 0), |(p, f, r), i| match i.ci {
-            Some(CiState::Passing) => (p + 1, f, r),
-            Some(CiState::Failing) => (p, f + 1, r),
-            Some(CiState::Running) => (p, f, r + 1),
-            None => (p, f, r),
-        });
-        let ci_card = card(t)
-            .child(card_head(t, "✓", "Checks", "CI on each default branch's newest commit"))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(chip(t, format!("{} passing", ci_counts.0), t.good))
-                    .child(chip(t, format!("{} failing", ci_counts.1), t.bad))
-                    .child(chip(t, format!("{} running", ci_counts.2), t.warn)),
-            )
-            .child(div().text_size(px(12.)).text_color(t.text3).child("Repositories without CI aren't counted. A notice appears when a repository's checks turn red."));
-        content = content.child(row2(att, ci_card));
-        page(self, "overview", content)
+        if attention.len() > 6 {
+            att = att.child(more("more-att", attention.len() - 6, t).on_click(cx.listener(|app, _, _, cx| {
+                app.go(Page::Maintenance);
+                cx.notify();
+            })));
+        }
+        let mut active: Vec<_> = infos.iter().filter(|r| r.commits_4w > 0).collect();
+        active.sort_by_key(|r| std::cmp::Reverse(r.commits_4w));
+        let mut act = div().flex().flex_col();
+        if active.is_empty() {
+            act = act.child(muted(t, "No commits in the last 4 weeks.").p(px(8.)));
+        }
+        for (i, r) in active.iter().take(7).enumerate() {
+            let sub = r.language.clone().unwrap_or_default();
+            act = act.child(mini_row(t, cx, ("active", i), r, charts::plural(r.commits_4w as u64, "commit"), t.text2, sub));
+        }
+        content = content.child(row2(
+            list_panel(t, "Needs attention", "longest without a commit", att),
+            list_panel(t, "Most active", "last 4 weeks", act),
+        ));
+
+        content = content.child(panel(
+            t,
+            "Commits per day",
+            "last 12 months, every counted repository",
+            div().child(charts::activity_panel(t, "heat", totals.first_week, &totals.daily, now, Some(48.))),
+        ));
+
+        let langs = top_languages(&totals.languages, 7);
+        let lang_body = div()
+            .when(langs.is_empty(), |c| c.child(muted(t, "No language data yet.")))
+            .when(!langs.is_empty(), |c| c.child(charts::stacked_bar(t, "lang", &langs, &|b| stats::bytes(b))));
+        let segs: Vec<(String, u64, Hsla)> = Freshness::ALL
+            .iter()
+            .filter(|f| totals.buckets[f.index()] > 0)
+            .map(|f| (format!("{}, {}", f.label(), f.range()), totals.buckets[f.index()] as u64, t.freshness(*f).into()))
+            .collect();
+        content = content.child(row2(
+            panel(t, "Languages", "by file size", lang_body),
+            panel(t, "Last commit", "how long ago", div().child(charts::stacked_bar(t, "fresh", &segs, &|n| charts::plural_of(n, "repository", "repositories")))),
+        ));
+
+        let count = |s: CiState| infos.iter().filter(|r| r.ci == Some(s)).count();
+        let (pass, fail, run) = (count(CiState::Passing), count(CiState::Failing), count(CiState::Running));
+        if pass + fail + run > 0 {
+            content = content.child(muted(t, format!("Checks: {pass} passing, {fail} failing, {run} running. Repositories without CI aren't counted.")));
+        }
+        page(self, "overview", top, content)
     }
+}
+
+/// The last line of a cut list.
+fn more(id: &'static str, n: usize, t: Theme) -> gpui::Stateful<Div> {
+    button(id, format!("{n} more"), Kind::Ghost, true, t).justify_start().px(px(8.)).text_size(px(12.))
 }

@@ -6,6 +6,37 @@ All notable changes to Akulav Tracker are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Command palette** (`Ctrl+K`, or the box at the top of the sidebar): type a few letters to jump to any repository, or to sync, switch pages, filter the list, check for updates or sign out.
+- More keys: `J` / `K` and `Home` / `End` in the list, `C` copies the clone URL on a repository's page, `Ctrl+,` opens Settings, the mouse's Back button goes back.
+- A status bar with the last sync, its progress, failing checks and what needs attention, and the most recent repositories in the sidebar.
+- Text fields have a caret and a selection: arrows, `Home` / `End`, `Shift` to select, `Ctrl+A` / `C` / `X` / `V`.
+- "Try again with the saved sign-in" when the app starts without a connection and without a cache.
+
+### Changed
+
+- **New look**: denser and quieter, with neutral light and dark themes, one-line rows, line icons, and page titles and actions in one top bar. The repository list has sortable column headers and filter tabs.
+- `Ctrl+K` opens the command palette; `Ctrl+F` and `/` still filter the repository list.
+- Numbers appear during a sync as each repository is read, instead of all at the end.
+- What the pages show is computed once and kept until something changes, instead of on every redraw.
+- The smallest window is 1024 points wide, so that the activity calendar is never cut off at its newest weeks.
+
+### Fixed
+
+- **Uninstalling with "delete data"** left `http-cache.json` (GitHub's answers, private repositories included) and `window.json` behind, and on Linux also the saved sign-in.
+- An error that only mentioned "401" somewhere (in a repository's name, for example) signed you out and cleared the data.
+- Signing out or clearing the cache during a sync let that sync write the old answers back.
+- One repository that GitHub could not answer for left every repository without numbers; now it only affects the few asked for together with it, and that is reported.
+- The REST and GraphQL limits were counted as one, and reaching the GraphQL limit gave an unclear message.
+- The download of an update always showed 100 %, a failed download was called a failed check, and a check finishing during a download reset it.
+- After opening a repository from a search, keys went on typing into the hidden search box; shortcuts did nothing while a field had the focus; keys reached fields behind an open dialog.
+- Commits stuck on "Loading…" after an error or after clearing the cache, and not refreshed after a sync that brought a push.
+- Sorting in descending order also reversed equal rows, the selection could run past the end of the list, and Back returned to the wrong scroll position.
+- A repository listed twice when GitHub's pages shifted during a sync, a stack of notices without a limit, and odd wording ("1 repositories", "12 months ago" for a year).
+- A window saved on a monitor that is gone opened out of sight.
+- Error texts in a few places were shown without masking token-like text.
+
 ## [2.2.1] - 2026-12-27
 
 ### Changed

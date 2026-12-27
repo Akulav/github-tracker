@@ -37,7 +37,7 @@ pub const EXE_NAME: &str = if cfg!(windows) { "AkulavTracker.exe" } else { "Akul
 /// Present in every install folder; holds the installed version.
 pub const MARKER: &str = ".akulav-tracker-install";
 /// Everything the app keeps in its data folder (deleted on uninstall, never anything else).
-pub const DATA_ENTRIES: &[&str] = &["avatars", "update", "cache.json", "token", "window.ron", "settings.json"];
+pub const DATA_ENTRIES: &[&str] = &["avatars", "update", "cache.json", "http-cache.json", "token", "window.json", "window.ron", "settings.json"];
 /// Window size and position, kept by the UI toolkit in the data folder (not in the OS's app-data folder).
 pub const WINDOW_STATE_FILE: &str = "window.json";
 const NEW_SUFFIX: &str = ".new";
@@ -337,9 +337,7 @@ pub async fn download_update(
 ) -> Result<PathBuf> {
     let staged = platform::staging_path()?;
     let _ = std::fs::remove_file(&staged);
-    let total = client.head(&info.url).send().await.ok().and_then(|r| r.content_length()).unwrap_or(0);
-    let cb = |done: u64| on_bytes(done, total.max(done));
-    net::download_file(client, &info.url, &staged, &cb, cancel).await?;
+    net::download_file(client, &info.url, &staged, on_bytes, cancel).await?;
     verify_update(&staged, &info.sha256)?;
     Ok(staged)
 }
@@ -415,9 +413,13 @@ mod tests {
         let root = d.path().join("Apps");
         std::fs::create_dir_all(root.join("avatars/x")).unwrap();
         std::fs::write(root.join("settings.json"), b"{}").unwrap();
+        std::fs::write(root.join("http-cache.json"), b"{}").unwrap();
+        std::fs::write(root.join(WINDOW_STATE_FILE), b"{}").unwrap();
         std::fs::write(root.join("my-notes.txt"), b"mine").unwrap();
         delete_data(&root);
         assert!(!root.join("avatars").exists() && !root.join("settings.json").exists());
+        assert!(!root.join("http-cache.json").exists(), "it holds answers about private repositories");
+        assert!(!root.join(WINDOW_STATE_FILE).exists());
         assert!(root.join("my-notes.txt").is_file());
     }
 

@@ -14,19 +14,6 @@ pub enum SortKey {
     Stars,
 }
 
-impl SortKey {
-    pub const ALL: [SortKey; 5] = [SortKey::LastCommit, SortKey::Name, SortKey::Commits, SortKey::Lines, SortKey::Stars];
-    pub fn label(self) -> &'static str {
-        match self {
-            SortKey::LastCommit => "Last commit",
-            SortKey::Name => "Name",
-            SortKey::Commits => "Commits",
-            SortKey::Lines => "Lines of code",
-            SortKey::Stars => "Stars",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {

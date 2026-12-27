@@ -1,5 +1,5 @@
-//! Colours and type. The tokens are AutoNode / AkulavBox's (light and dark, following the system), with the
-//! tracker's own accent: commit green, and the blue → indigo brand gradient for primary actions.
+//! Colours and type. Near-neutral greys with hairline borders so the data carries the colour, light and
+//! dark following the system, and one accent: commit green.
 
 use gpui::{hsla, rgb, rgba, Hsla, Rgba, WindowAppearance};
 
@@ -9,8 +9,13 @@ use crate::backend::stats::Freshness;
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub dark: bool,
+    /// The page.
     pub bg: Rgba,
+    /// Sidebar and status bar.
+    pub chrome: Rgba,
+    /// Panels, dialogs, the palette.
     pub surface: Rgba,
+    /// Hovered and selected rows.
     pub surface2: Rgba,
     pub surface3: Rgba,
     pub line: Rgba,
@@ -20,8 +25,8 @@ pub struct Theme {
     pub text3: Rgba,
     pub accent: Rgba,
     pub accent_soft: Rgba,
-    pub brand_a: Rgba,
-    pub brand_b: Rgba,
+    /// Text on `accent`.
+    pub on_accent: Rgba,
     pub good: Rgba,
     pub warn: Rgba,
     pub bad: Rgba,
@@ -30,47 +35,54 @@ pub struct Theme {
 
 impl Theme {
     pub fn for_appearance(a: WindowAppearance) -> Theme {
-        if matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark) {
+        // (development aid for screenshots: AKULAV_THEME=light|dark)
+        static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        let forced = *FORCED.get_or_init(|| match std::env::var("AKULAV_THEME").as_deref() {
+            Ok("dark") => Some(true),
+            Ok("light") => Some(false),
+            _ => None,
+        });
+        if forced.unwrap_or(matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark)) {
             Theme {
                 dark: true,
-                bg: rgb(0x0a0c11),
-                surface: rgb(0x13161d),
-                surface2: rgb(0x1b1f28),
-                surface3: rgb(0x262b36),
-                line: rgba(0xffffff14),
-                line2: rgba(0xffffff26),
-                text: rgb(0xf2f4f8),
-                text2: rgb(0xc3c8d3),
-                text3: rgb(0x868d9c),
+                bg: rgb(0x0f1012),
+                chrome: rgb(0x0a0b0c),
+                surface: rgb(0x141517),
+                surface2: rgb(0x1c1d21),
+                surface3: rgb(0x27292e),
+                line: rgba(0xffffff12),
+                line2: rgba(0xffffff24),
+                text: rgb(0xeceded),
+                text2: rgb(0xb0b3ba),
+                text3: rgb(0x82868f),
                 accent: rgb(0x34d399),
-                accent_soft: rgba(0x34d39926),
-                brand_a: rgb(0x3a8dff),
-                brand_b: rgb(0x5e5ce6),
-                good: rgb(0x30d158),
-                warn: rgb(0xffb340),
-                bad: rgb(0xff6961),
-                info: rgb(0x5b9dff),
+                accent_soft: rgba(0x34d39924),
+                on_accent: rgb(0x06231a),
+                good: rgb(0x3fcf6e),
+                warn: rgb(0xf2b04a),
+                bad: rgb(0xff6b63),
+                info: rgb(0x6ea8ff),
             }
         } else {
             Theme {
                 dark: false,
-                bg: rgb(0xf4f6fa),
+                bg: rgb(0xffffff),
+                chrome: rgb(0xf6f6f7),
                 surface: rgb(0xffffff),
-                surface2: rgb(0xf0f2f7),
-                surface3: rgb(0xe5e8ef),
-                line: rgba(0x141e3c14),
-                line2: rgba(0x141e3c26),
-                text: rgb(0x141821),
-                text2: rgb(0x4b5261),
-                text3: rgb(0x7d8494),
-                accent: rgb(0x0e9f6e),
-                accent_soft: rgba(0x0e9f6e1f),
-                brand_a: rgb(0x3a8dff),
-                brand_b: rgb(0x5e5ce6),
-                good: rgb(0x1f9d3e),
-                warn: rgb(0xb25e00),
-                bad: rgb(0xd70015),
-                info: rgb(0x2d6fe8),
+                surface2: rgb(0xf1f1f3),
+                surface3: rgb(0xe4e4e8),
+                line: rgba(0x14182014),
+                line2: rgba(0x1418202b),
+                text: rgb(0x16181c),
+                text2: rgb(0x4d515a),
+                text3: rgb(0x6f737d),
+                accent: rgb(0x0b8a5f),
+                accent_soft: rgba(0x0b8a5f1c),
+                on_accent: rgb(0xffffff),
+                good: rgb(0x1a8a37),
+                warn: rgb(0xa85a00),
+                bad: rgb(0xcf1322),
+                info: rgb(0x2467dc),
             }
         }
     }

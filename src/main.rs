@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use gpui::{point, prelude::*, px, size, App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use serde::{Deserialize, Serialize};
 
-/// Smallest window the layout is designed for (points).
-pub const MIN_WINDOW: [f32; 2] = [980.0, 620.0];
+/// Smallest window the layout is designed for (points): the whole activity calendar fits beside the sidebar.
+pub const MIN_WINDOW: [f32; 2] = [1024.0, 620.0];
 
 /// The window's last size and place, in the app's own folder (not %APPDATA% / ~/.local/share).
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -27,8 +27,16 @@ fn placement_file() -> std::path::PathBuf {
 
 fn load_placement() -> Option<Placement> {
     let p: Placement = serde_json::from_str(&std::fs::read_to_string(placement_file()).ok()?).ok()?;
-    // (a window closed while minimized comes back at its minimum size, not 160×60)
-    (p.w >= MIN_WINDOW[0] && p.h >= MIN_WINDOW[1]).then_some(p)
+    // (a window closed while minimized was saved as 160×60: that one says nothing; an earlier
+    // version's smaller window keeps its place)
+    (p.w >= 600. && p.h >= 400.).then_some(Placement { w: p.w.max(MIN_WINDOW[0]), h: p.h.max(MIN_WINDOW[1]), ..p })
+}
+
+/// Whether enough of the window's title bar is on some display to grab it.
+fn on_a_display(p: Placement, cx: &App) -> bool {
+    let grab = Bounds { origin: point(px(p.x + 40.), px(p.y)), size: size(px(p.w - 80.), px(30.)) };
+    let displays = cx.displays();
+    displays.is_empty() || displays.iter().any(|d| d.bounds().intersects(&grab))
 }
 
 fn main() {
@@ -46,7 +54,7 @@ fn main() {
         backend::install::Startup::Run(info) => info,
     };
 
-    Application::new().run(move |cx: &mut App| {
+    Application::new().with_assets(ui::icons::Assets).run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(vec![
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.otf").as_slice()),
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.otf").as_slice()),
@@ -55,7 +63,9 @@ fn main() {
         ]);
         let saved = load_placement();
         let bounds = match saved {
-            Some(p) => Bounds { origin: point(px(p.x), px(p.y)), size: size(px(p.w), px(p.h)) },
+            // (on a monitor that is gone now: centred instead of out of sight)
+            Some(p) if on_a_display(p, cx) => Bounds { origin: point(px(p.x), px(p.y)), size: size(px(p.w), px(p.h)) },
+            Some(p) => Bounds::centered(None, size(px(p.w), px(p.h)), cx),
             None => Bounds::centered(None, size(px(1280.), px(800.)), cx),
         };
         let window_bounds = if saved.is_some_and(|p| p.maximized) { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };

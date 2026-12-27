@@ -259,6 +259,12 @@ pub fn growth(freq: &[(i64, i64, i64)], history: Option<&History>, now: i64) -> 
         let (totals, absolute) = line_totals(h, current);
         let mut points: Vec<(i64, i64)> = h.commits.iter().zip(totals).filter_map(|(c, v)| c.date.map(|d| (d.timestamp(), v.max(0)))).collect();
         points.reverse();
+        // Commit dates can run backwards (rebases, wrong clocks); time on the chart can't.
+        let mut latest = i64::MIN;
+        for p in &mut points {
+            latest = latest.max(p.0);
+            p.0 = latest;
+        }
         (points.len() >= 2).then_some(Growth { points, commits: Some(h.commits.len()), partial: !h.complete, absolute })
     };
     if let Some(g) = history.filter(|h| h.complete).and_then(|h| per_commit(h, None)) {
@@ -285,8 +291,17 @@ pub fn ago(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
         60..3600 => plural(s / 60, "minute"),
         3600..86400 => plural(s / 3600, "hour"),
         86400..2_592_000 => plural(s / 86400, "day"),
-        2_592_000..31_536_000 => plural(s / 2_592_000, "month"),
+        2_592_000..31_536_000 => plural((s / 2_592_000).min(11), "month"),
         _ => plural(s / 31_536_000, "year"),
+    }
+}
+
+/// "3 days since the last commit" for a row, or "last commit today".
+pub fn since_last_commit(days: Option<i64>) -> String {
+    match days {
+        None => "no commits".into(),
+        Some(0) => "last commit today".into(),
+        Some(d) => format!("{} since the last commit", short_age(d)),
     }
 }
 
@@ -296,7 +311,7 @@ pub fn short_age(days: i64) -> String {
         0 => "today".into(),
         1..14 => format!("{days}d"),
         14..60 => format!("{}w", days / 7),
-        60..365 => format!("{}mo", days / 30),
+        60..365 => format!("{}mo", (days / 30).min(11)),
         _ => {
             let y = days as f64 / 365.0;
             if y < 10.0 {
@@ -467,6 +482,10 @@ mod tests {
         let g = growth(&freq, Some(&full), 10 * week).unwrap();
         assert_eq!(g.points.iter().map(|p| p.1).collect::<Vec<_>>(), vec![7, 12]);
         assert_eq!(g.commits, Some(2));
+        // A rebased commit dated before its parent doesn't send the line backwards.
+        let rebased = History { commits: vec![c(5, 2), c(7, 3), c(1, 1)], complete: true, seen_push: None };
+        let g = growth(&[], Some(&rebased), 0).unwrap();
+        assert!(g.points.windows(2).all(|w| w[0].0 <= w[1].0), "{:?}", g.points);
         // Nothing weekly: the newest commits, marked partial.
         assert!(growth(&[], Some(&partial), 0).unwrap().partial);
         assert_eq!(growth(&[], None, 0), None);
@@ -487,6 +506,9 @@ mod tests {
         assert_eq!(short_age(3), "3d");
         assert_eq!(short_age(21), "3w");
         assert_eq!(short_age(90), "3mo");
+        assert_eq!(short_age(362), "11mo");
+        assert_eq!(since_last_commit(Some(0)), "last commit today");
+        assert_eq!(since_last_commit(Some(3)), "3d since the last commit");
         assert_eq!(short_age(730), "2y");
         assert_eq!(short_age(550), "1.5y");
         let now = at("2026-11-10T00:00:00Z");

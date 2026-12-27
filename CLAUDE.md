@@ -18,9 +18,10 @@ cargo build --release
 - `src/backend/` — `github.rs` (API client), `auth.rs` (token sign-in, stored in the OS keyring via `keyring`),
   `cache.rs`, `stats.rs`, `jobs.rs` (background work), `demo.rs` (offline sample data), `settings.rs`, `net.rs`,
   `update.rs` (GitHub releases + checksums), `install/`
-- `src/ui/` — GPUI app (`app.rs`: state, events, keys, root view; `chrome.rs`: sidebar, toasts, dialogs, install),
+- `src/ui/` — GPUI app (`app.rs`: state, events, keys, root view; `chrome.rs`: sidebar, status bar, toasts, dialogs,
+  install; `palette.rs`: the Ctrl+K command palette; `icons.rs`: SVG line icons),
   pages (`overview.rs`, `repos.rs`, `detail.rs`, `maintenance.rs`, `login.rs`, `settings_page.rs`), `charts.rs`,
-  `derive.rs`, `theme.rs` (light + dark tokens), `widgets.rs` (text field, buttons, cards, tooltips)
+  `derive.rs` (cached; call `App::touch()` when data or settings change), `theme.rs` (light + dark tokens), `widgets.rs` (text field, buttons, cards, tooltips)
 - `src/backend/httpcache.rs` — ETags + bodies on disk; every API GET is conditional
 - `installer/akulav-tracker.iss` — Inno Setup script. **Never change its AppId.**
 
@@ -33,7 +34,10 @@ cargo build --release
   window awaits: never add a polling timer). Respect GitHub rate limits: GETs go through `Api::get` (ETag, backoff),
   per-repository fields through the batched `Api::summaries` GraphQL query (names as variables, never in the query).
 - Anything shown or logged from an error goes through `github::redact` (token-shaped text masked).
-- `AKULAV_START_PAGE=repos|repo|maintenance|settings` with `--demo` opens a page directly (screenshots).
+- `AKULAV_START_PAGE=repos|repo|maintenance|settings` with `--demo` opens a page directly (screenshots);
+  `AKULAV_START_PALETTE=1` opens the palette, `AKULAV_THEME=light|dark` overrides the system theme.
+- GPUI layout: cut text with `.one_line()` (not `.truncate()`), and give it `flex_1` or `flex_none` + `max_w`. In
+  stretched panels percentage widths resolve to nothing: use flex weights.
 - Release asset names are read by installed copies' updater: keep them. Version in `Cargo.toml`, changes in
   `CHANGELOG.md`; `Cargo.lock` is committed.
 

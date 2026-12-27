@@ -30,11 +30,19 @@ struct File {
     entries: HashMap<String, Entry>,
 }
 
+#[derive(Default, PartialEq)]
+enum State {
+    #[default]
+    Saved,
+    Dirty,
+    Retired,
+}
+
 #[derive(Default)]
 pub struct HttpCache {
     path: Option<PathBuf>,
     entries: Mutex<HashMap<String, Entry>>,
-    dirty: Mutex<bool>,
+    state: Mutex<State>,
     /// Requests answered with 304 since the cache was opened.
     pub hits: std::sync::atomic::AtomicU64,
     pub misses: std::sync::atomic::AtomicU64,
@@ -72,20 +80,31 @@ impl HttpCache {
         if let Ok(mut e) = self.entries.lock() {
             e.insert(url.to_string(), Entry { etag, body, link, used: Utc::now() });
         }
-        if let Ok(mut d) = self.dirty.lock() {
-            *d = true;
+        if let Ok(mut s) = self.state.lock() {
+            if *s == State::Saved {
+                *s = State::Dirty;
+            }
         }
     }
 
-    pub fn clear(root: &Path) {
-        let _ = std::fs::remove_file(path(root));
+    /// Forget everything and delete the file. A sync that still holds this cache can't bring the
+    /// file back (its later [`save`](Self::save) writes nothing).
+    pub fn retire(&self) {
+        let Ok(mut state) = self.state.lock() else { return };
+        *state = State::Retired;
+        if let Ok(mut e) = self.entries.lock() {
+            e.clear();
+        }
+        if let Some(p) = &self.path {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     /// Write the cache when it changed (old and surplus entries dropped).
     pub fn save(&self) -> std::io::Result<()> {
         let Some(p) = &self.path else { return Ok(()) };
-        let mut dirty = self.dirty.lock().map_err(|_| std::io::Error::other("lock"))?;
-        if !*dirty {
+        let mut state = self.state.lock().map_err(|_| std::io::Error::other("lock"))?;
+        if *state != State::Dirty {
             return Ok(());
         }
         let mut entries = self.entries.lock().map_err(|_| std::io::Error::other("lock"))?.clone();
@@ -103,7 +122,7 @@ impl HttpCache {
             std::fs::create_dir_all(dir)?;
         }
         super::settings::write_atomic(p, &bytes)?;
-        *dirty = false;
+        *state = State::Saved;
         Ok(())
     }
 }
@@ -126,5 +145,19 @@ mod tests {
         let before = std::fs::metadata(path(d.path())).unwrap().modified().unwrap();
         c2.save().unwrap();
         assert_eq!(std::fs::metadata(path(d.path())).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn a_retired_cache_stays_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let c = HttpCache::open(d.path());
+        c.put("u", "e".into(), "private".into(), None);
+        c.save().unwrap();
+        c.retire();
+        assert!(!path(d.path()).exists() && c.get("u").is_none());
+        // The end of a sync that was running when the user signed out.
+        c.put("v", "e".into(), "private".into(), None);
+        c.save().unwrap();
+        assert!(!path(d.path()).exists());
     }
 }

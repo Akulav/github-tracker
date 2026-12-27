@@ -112,6 +112,7 @@ end;
 function HasAppData(Dir: String): Boolean;
 begin
   Result := FileExists(Dir + '\settings.json') or FileExists(Dir + '\cache.json')
+    or FileExists(Dir + '\http-cache.json') or FileExists(Dir + '\window.json')
     or FileExists(Dir + '\token') or DirExists(Dir + '\avatars');
 end;
 
@@ -121,7 +122,9 @@ begin
   DelTree(Dir + '\avatars', True, True, True);
   DelTree(Dir + '\update', True, True, True);
   DeleteFile(Dir + '\cache.json');
+  DeleteFile(Dir + '\http-cache.json');
   DeleteFile(Dir + '\token');
+  DeleteFile(Dir + '\window.json');
   DeleteFile(Dir + '\window.ron');
   DeleteFile(Dir + '\settings.json');
   RemoveDir(Dir);

@@ -16,9 +16,9 @@ pub fn plural(n: u64, one: &str) -> String {
     format!("{} {one}{}", stats::grouped(n), if n == 1 { "" } else { "s" })
 }
 
-pub fn nice_max(max: u32) -> u32 {
-    let steps = [3, 6, 9, 12, 15, 30, 45, 60, 90, 120, 150, 300, 450, 600, 900, 1200, 1500, 3000, 6000, 9000, 15000, 30000];
-    steps.into_iter().find(|s| *s >= max).unwrap_or(max.div_ceil(3) * 3)
+/// Like [`plural`], for words that don't just take an s.
+pub fn plural_of(n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", stats::grouped(n), if n == 1 { one } else { many })
 }
 
 pub fn heat_level(v: u32, max: u32) -> u8 {
@@ -44,7 +44,7 @@ pub fn truncate(s: &str, n: usize) -> String {
 
 const CELL: f32 = 11.;
 const GAP: f32 = 3.;
-const DAY_AXIS: f32 = 30.;
+const DAY_AXIS: f32 = 28.;
 
 /// GitHub-style contribution calendar: 52 week columns × 7 day rows, with month and weekday labels.
 /// With `bars`, a bar per week (that tall) sits over its column, its count on hover and the
@@ -130,10 +130,10 @@ pub fn activity_panel(t: Theme, id: &'static str, first_week: i64, daily: &[u32]
     let day = |ts: i64| Utc.timestamp_opt(ts, 0).single().map(|d| d.format("%b %-d, %Y").to_string()).unwrap_or_default();
     let figures = div()
         .flex_1()
-        .min_w(px(260.))
+        .min_w(px(210.))
         .grid()
         .grid_cols(2)
-        .gap(px(10.))
+        .gap(px(12.))
         .child(figure(t, stats::grouped(a.total), "commits", "in the last 12 months".into()))
         .child(figure(t, stats::grouped(a.last_30 as u64), "commits", "in the last 30 days".into()))
         .child(figure(t, a.active_days.to_string(), "active days", format!("{:.0}% of the days", a.active_days as f32 * 100. / 365.)))
@@ -141,37 +141,22 @@ pub fn activity_panel(t: Theme, id: &'static str, first_week: i64, daily: &[u32]
         .child(figure(
             t,
             a.busiest_day.map(|d| d.1.to_string()).unwrap_or_else(|| "—".into()),
-            "on the busiest day",
+            "busiest day",
             a.busiest_day.map(|d| day(d.0)).unwrap_or_default(),
         ))
         .child(figure(
             t,
             a.busiest_week.map(|w| w.1.to_string()).unwrap_or_else(|| "—".into()),
-            "in the busiest week",
+            "busiest week",
             a.busiest_week.map(|w| format!("from {}", day(w.0))).unwrap_or_default(),
         ));
     div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(28.))
+        .gap(px(20.))
         .child(div().flex_none().max_w_full().w(px(heatmap_width())).child(heatmap(t, id, first_week, daily, now, bars)))
         .child(figures)
-}
-
-/// Bars of commits per week, each with its count.
-pub fn week_bars(t: Theme, id: &'static str, values: &[u32], first_week: i64, height: f32, color: Rgba) -> Div {
-    let max = nice_max(values.iter().copied().max().unwrap_or(0).max(1));
-    div().h(px(height)).w_full().flex().items_end().gap(px(2.)).children(values.iter().enumerate().map(|(i, v)| {
-        let h = (*v as f32 / max as f32 * height).max(if *v > 0 { 2.0 } else { 1.0 });
-        div()
-            .id((id, i))
-            .flex_1()
-            .h(px(h))
-            .rounded_t(px(2.))
-            .bg(if *v > 0 { color } else { t.surface3 })
-            .tooltip(tip(vec![plural(*v as u64, "commit"), week_label(first_week + i as i64 * 604800)], t.dark))
-    }))
 }
 
 /// A tiny bar sparkline (no tooltips: it sits in list rows).
@@ -185,9 +170,12 @@ pub fn sparkline(t: Theme, values: &[u32], w: f32, h: f32, color: Rgba) -> Div {
 /// One bar split by share (languages): segments with tooltips, and a legend under it.
 pub fn stacked_bar(t: Theme, id: &'static str, segments: &[(String, u64, Hsla)], unit: &dyn Fn(u64) -> String) -> Div {
     let total: u64 = segments.iter().map(|s| s.1).sum::<u64>().max(1);
-    let bar = div().h(px(10.)).w_full().flex().rounded(px(5.)).overflow_hidden().gap(px(2.)).children(segments.iter().enumerate().map(|(i, (name, v, c))| {
+    let bar = div().h(px(8.)).flex_none().flex().rounded(px(4.)).overflow_hidden().gap(px(2.)).children(segments.iter().enumerate().map(|(i, (name, v, c))| {
         let share = *v as f32 / total as f32;
-        div().id((id, i)).h_full().flex_grow().flex_basis(gpui::relative(share)).bg(*c).tooltip(tip(
+        // Weights, not percentages: those resolve to nothing in a panel that stretches to its row.
+        let mut segment = div().h(px(8.)).flex_1().min_w(px(2.)).bg(*c);
+        segment.style().flex_grow = Some(share * 100.);
+        segment.id((id, i)).tooltip(tip(
             vec![name.clone(), format!("{} · {:.1}%", unit(*v), share * 100.0)],
             t.dark,
         ))
@@ -197,8 +185,8 @@ pub fn stacked_bar(t: Theme, id: &'static str, segments: &[(String, u64, Hsla)],
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_size(px(12.5))
-            .child(super::widgets::dot(*c, 9.))
+            .text_size(px(12.))
+            .child(super::widgets::dot(*c, 7.))
             .child(div().text_color(t.text).child(name.clone()))
             .child(div().text_color(t.text3).child(format!("{:.1}% · {}", *v as f32 * 100.0 / total as f32, unit(*v))))
     }));
@@ -277,7 +265,7 @@ pub fn growth_chart(t: Theme, id: &'static str, points: &[(i64, i64)], min_heigh
 
     let (stroke_c, grid, base) = (t.accent, t.line, t.line2);
     let (mut soft, mut clear) = (t.accent, t.accent);
-    soft.a = if t.dark { 0.30 } else { 0.24 };
+    soft.a = if t.dark { 0.20 } else { 0.16 };
     clear.a = 0.0;
     let dot_ring = t.surface;
     let plot = canvas(
@@ -305,7 +293,7 @@ pub fn growth_chart(t: Theme, id: &'static str, points: &[(i64, i64)], min_heigh
                 if let Ok(p) = fill.build() {
                     window.paint_path(p, linear_gradient(180., linear_color_stop(soft, 0.), linear_color_stop(clear, 1.)));
                 }
-                let mut line = PathBuilder::stroke(px(2.));
+                let mut line = PathBuilder::stroke(px(1.75));
                 line.move_to(at(xy[0]));
                 for p in &xy[1..] {
                     line.line_to(at(*p));
@@ -377,14 +365,13 @@ mod tests {
 
     #[test]
     fn scales() {
-        assert_eq!(nice_max(1), 3);
-        assert_eq!(nice_max(14), 15);
-        assert_eq!(nice_max(100_000), 100_002);
         assert_eq!(heat_level(0, 10), 0);
         assert_eq!(heat_level(1, 10), 1);
         assert_eq!(heat_level(10, 10), 4);
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(plural(1, "commit"), "1 commit");
+        assert_eq!(plural_of(1, "repository", "repositories"), "1 repository");
+        assert_eq!(plural_of(2000, "repository", "repositories"), "2,000 repositories");
         assert_eq!(nice_ticks(4100., 4), (2000., 3));
         assert_eq!(nice_ticks(1., 4), (1., 1));
         assert_eq!(nice_ticks(9_000., 4), (2500., 4));

@@ -22,8 +22,8 @@ flowchart LR
 
 | File | Role |
 |---|---|
-| `auth.rs` | Signing in: the GitHub OAuth device flow (no password touches the app), a token from the GitHub CLI, or a personal access token. The token is kept in the OS keychain on Windows and in a `0600` file on Linux |
-| `github.rs` | GitHub's API: the user, their repositories (REST, paginated), a batched GraphQL summary per 25 repositories (commit count, newest commit, languages, CI state), weekly statistics (REST), the commit history (GraphQL); rate-limit backoff; `redact()` masks token-like text |
+| `auth.rs` | Signing in: the GitHub OAuth device flow (no password touches the app), a token from the GitHub CLI, or a personal access token. The token is kept only in the OS credential store (Windows Credential Manager, the Secret Service on Linux) |
+| `github.rs` | GitHub's API: the user, their repositories (REST, paginated), a batched GraphQL summary per 25 repositories (commit count, newest commit, languages, CI state), weekly statistics (REST), the commit history (GraphQL); REST and GraphQL rate limits, each with its backoff; `redact()` masks token-like text |
 | `httpcache.rs` | Conditional requests: each GET's ETag and body on disk; a `304 Not Modified` is answered from it (and costs no rate limit) |
 | `jobs.rs` | Background work on the tokio runtime; every result goes to the UI as an `Event` |
 | `cache.rs` | The last sync on disk (`cache.json`), so the app opens instantly and spares the rate limit |
@@ -41,7 +41,8 @@ The app only talks to `api.github.com` and `github.com` (sign-in, releases).
 | File | Role |
 |---|---|
 | `app.rs` | State, event handling, keyboard, the root view |
-| `chrome.rs` | The sidebar, toasts, the confirm and update dialogs, the install screen |
+| `palette.rs` | The command palette (`Ctrl+K`): repositories and commands, fuzzy matching |
+| `chrome.rs` | The sidebar, the status bar, toasts, the confirm and update dialogs, the install screen |
 | `login.rs` | The sign-in screen (device flow, GitHub CLI token, personal access token) |
 | `overview.rs` | Totals, activity over the year, languages, what needs attention |
 | `repos.rs` | The searchable, filterable, sortable list (↑ / ↓ to move, Enter to open) |
@@ -49,18 +50,20 @@ The app only talks to `api.github.com` and `github.com` (sign-in, releases).
 | `maintenance.rs` | The maintenance radar: how long since each repository's last commit |
 | `settings_page.rs` | Account, updates, sync, install and about |
 | `charts.rs` | Charts: contribution calendar, weekly bars, sparklines, stacked bars, code frequency (elements with tooltips) and the lines-of-code curve (painted path) |
-| `derive.rs` | Per-repository numbers computed once per frame for the pages |
-| `theme.rs`, `widgets.rs` | The look shared with Akulav's other apps (AutoNode / AkulavBox tokens, light and dark), with a commit-green accent; a one-line text field, buttons, cards, tooltips |
+| `derive.rs` | Per-repository numbers and the filtered list, computed once and kept until `App::touch()` (data or settings changed) or the next minute |
+| `icons.rs` | The line icons (SVG, built into the program) and the asset source GPUI reads them from |
+| `theme.rs`, `widgets.rs` | Neutral light and dark colours with a commit-green accent; the one-line text field (caret, selection, clipboard), buttons, bars, panels, tags, tooltips |
 
 ## Sync
 
 1. On start the cached sync (`cache.json`) is shown at once.
 2. A sync job lists the user's repositories (conditional: usually `304`), then asks one GraphQL query per 25
-   repositories for their commit counts, newest commits, languages and CI state. Repositories that changed (a push,
+   repositories for their commit counts, newest commits, languages and CI state. A query that fails is halved until
+   the repository that breaks it is alone with a few others, so one bad answer never hides the rest. Repositories that changed (a push,
    statistics a day old, checks still running) get their weekly statistics (REST, conditional). GitHub computes some
    statistics lazily (it answers `202 Accepted` first); those are asked again shortly after.
    A `Retry-After` is waited out, a limit resetting within 90 s too; with fewer than 100 calls left it slows down.
-3. Results reach the UI as events from the job, and the finished sync replaces the cache.
+3. Each repository reaches the UI as an event as soon as it is read, and the finished sync replaces the cache.
 
 ## Releases
 

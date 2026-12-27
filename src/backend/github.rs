@@ -443,8 +443,25 @@ pub enum Fetched<T> {
 pub struct Api {
     http: reqwest::Client,
     token: String,
+    /// The REST limit (what the status bar shows).
     pub rate: Arc<RateLimit>,
+    /// GraphQL counts against a limit of its own.
+    graphql_rate: RateLimit,
     pub cache: Arc<HttpCache>,
+}
+
+/// The message of a refused token. Compared as a whole: a bare "401" could also be part of a
+/// repository's name in some other error, and this one signs the user out.
+const UNAUTHORIZED: &str = "GitHub rejected the token (401). Sign in again.";
+
+/// Whether an error text says that GitHub refused the token.
+pub fn is_unauthorized(error: &str) -> bool {
+    error.contains(UNAUTHORIZED)
+}
+
+/// Whether an error text says that a rate limit was hit (going on would only hit it again).
+pub fn is_rate_limited(error: &str) -> bool {
+    error.contains("rate limit")
 }
 
 /// Longest wait for a rate limit to reset before giving up with a message instead.
@@ -462,7 +479,8 @@ fn backoff(status: u16, headers: &HeaderMap, rate: &RateLimit, now: i64) -> Opti
     }
     if rate.remaining.load(Ordering::Relaxed) == 0 {
         let wait = rate.reset.load(Ordering::Relaxed) - now + 1;
-        return (wait > 0 && wait <= MAX_RATE_WAIT_S).then(|| std::time::Duration::from_secs(wait as u64));
+        // (a reset that already passed: try again right away)
+        return (wait <= MAX_RATE_WAIT_S).then(|| std::time::Duration::from_secs(wait.max(1) as u64));
     }
     // A 429 without numbers is a secondary limit too: back off a minute.
     (status == 429).then(|| std::time::Duration::from_secs(60))
@@ -474,18 +492,23 @@ impl Api {
     }
 
     pub fn with_cache(http: reqwest::Client, token: String, cache: Arc<HttpCache>) -> Self {
-        Self { http, token, rate: Arc::new(RateLimit::default()), cache }
+        Self { http, token, rate: Arc::new(RateLimit::default()), graphql_rate: RateLimit::default(), cache }
     }
 
-    fn rate_message(&self) -> String {
-        let reset = self.rate.reset.load(Ordering::Relaxed);
+    /// The same sign-in with another cache (after "Clear cache").
+    pub fn with_new_cache(&self, cache: Arc<HttpCache>) -> Self {
+        Self::with_cache(self.http.clone(), self.token.clone(), cache)
+    }
+
+    fn rate_message(rate: &RateLimit) -> String {
+        let reset = rate.reset.load(Ordering::Relaxed);
         let at = DateTime::<Utc>::from_timestamp(reset, 0).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
         format!("GitHub rate limit reached; it resets at {}", at.unwrap_or_else(|| "the top of the hour".into()))
     }
 
     /// Slow down when few requests are left this hour, so a big sync doesn't hit the wall.
-    async fn pace(&self) {
-        let left = self.rate.remaining.load(Ordering::Relaxed);
+    async fn pace(rate: &RateLimit) {
+        let left = rate.remaining.load(Ordering::Relaxed);
         if (0..100).contains(&left) {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         }
@@ -499,7 +522,7 @@ impl Api {
         let cached = self.cache.get(url);
         let mut attempt = 0u32;
         let mut waited = 0u32;
-        self.pace().await;
+        Self::pace(&self.rate).await;
         let resp = loop {
             let mut req = self
                 .http
@@ -542,9 +565,9 @@ impl Api {
             202 => return Ok(Fetched::Pending),
             204 | 409 | 422 => return Ok(Fetched::Empty),
             404 => return Ok(Fetched::NotFound),
-            401 => bail!("GitHub rejected the token (401). Sign in again."),
+            401 => bail!(UNAUTHORIZED),
             403 | 429 if self.rate.remaining.load(Ordering::Relaxed) == 0 || resp.headers().contains_key("retry-after") => {
-                bail!("{}", self.rate_message())
+                bail!("{}", Self::rate_message(&self.rate))
             }
             _ => {}
         }
@@ -591,13 +614,17 @@ impl Api {
                 break;
             }
         }
+        // (a push while the pages are read can move a repository onto the next page: listed twice)
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|r| seen.insert(r.id));
         Ok(out)
     }
 
     /// One GraphQL request. Returns `Err` with GitHub's messages when the query failed.
     async fn graphql<T: serde::de::DeserializeOwned>(&self, query: &str, variables: serde_json::Value) -> Result<Option<T>> {
         let body = serde_json::json!({ "query": query, "variables": variables });
-        self.pace().await;
+        let rate = &self.graphql_rate;
+        Self::pace(rate).await;
         let mut waited = 0;
         let resp = loop {
             let resp = self
@@ -608,19 +635,22 @@ impl Api {
                 .send()
                 .await
                 .map_err(|e| anyhow::anyhow!("POST /graphql: {}", redact(&e.to_string())))?;
-            self.rate.observe(resp.headers());
-            match backoff(resp.status().as_u16(), resp.headers(), &self.rate, Utc::now().timestamp()) {
+            rate.observe(resp.headers());
+            match backoff(resp.status().as_u16(), resp.headers(), rate, Utc::now().timestamp()) {
                 Some(wait) if waited < 2 => {
                     waited += 1;
                     tokio::time::sleep(wait).await;
                 }
-                Some(_) => bail!("{}", self.rate_message()),
+                Some(_) => bail!("{}", Self::rate_message(rate)),
                 None => break resp,
             }
         };
         let status = resp.status().as_u16();
         if status == 401 {
-            bail!("GitHub rejected the token (401). Sign in again.");
+            bail!(UNAUTHORIZED);
+        }
+        if matches!(status, 403 | 429) && (rate.remaining.load(Ordering::Relaxed) == 0 || resp.headers().contains_key("retry-after")) {
+            bail!("{}", Self::rate_message(rate));
         }
         let text = resp.text().await.context("POST /graphql")?;
         if !(200..300).contains(&status) {
@@ -643,7 +673,7 @@ impl Api {
             let vars = serde_json::json!({ "owner": repo.owner, "name": repo.name, "first": first, "after": after });
             let data = match self.graphql::<HData>(HISTORY_QUERY, vars).await {
                 Ok(d) => d,
-                Err(e) if first > 10 && !format!("{e:#}").contains("401") => {
+                Err(e) if first > 10 && !is_final(&e) => {
                     first /= 2;
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                     continue;
@@ -671,11 +701,29 @@ impl Api {
     /// Commit count, newest commit, languages and CI state of many repositories at once: one GraphQL
     /// query per [`BATCH`] repositories instead of two REST calls each. Repositories GitHub didn't
     /// answer for are left out of the map.
-    pub async fn summaries(&self, repos: &[Repo]) -> Result<HashMap<u64, Summary>> {
+    ///
+    /// A query GitHub gives up on (large repositories can time out) is asked again in halves, so one
+    /// slow repository doesn't leave all the others without numbers. The second value says what
+    /// still failed; `Err` is for a refused token or a rate limit, where asking on is pointless.
+    pub async fn summaries(&self, repos: &[Repo]) -> Result<(HashMap<u64, Summary>, Vec<String>)> {
         let mut out = HashMap::new();
-        for chunk in repos.chunks(BATCH) {
+        let mut errors = Vec::new();
+        let mut todo: Vec<&[Repo]> = repos.chunks(BATCH).rev().collect();
+        while let Some(chunk) = todo.pop() {
             let (query, vars) = summary_query(chunk);
-            let data: Option<serde_json::Map<String, serde_json::Value>> = self.graphql(&query, vars).await?;
+            let data: Option<serde_json::Map<String, serde_json::Value>> = match self.graphql(&query, vars).await {
+                Ok(d) => d,
+                Err(e) if is_final(&e) => return Err(e),
+                Err(_) if chunk.len() > SMALLEST_BATCH => {
+                    let (a, b) = chunk.split_at(chunk.len() / 2);
+                    todo.extend([b, a]);
+                    continue;
+                }
+                Err(e) => {
+                    errors.push(format!("{} and {} more: {e:#}", chunk[0].full_name, chunk.len() - 1));
+                    continue;
+                }
+            };
             for (i, repo) in chunk.iter().enumerate() {
                 if let Some(v) = data.as_ref().and_then(|d| d.get(&format!("r{i}"))).filter(|v| !v.is_null()) {
                     if let Ok(w) = serde_json::from_value::<SRepo>(v.clone()) {
@@ -684,7 +732,7 @@ impl Api {
                 }
             }
         }
-        Ok(out)
+        Ok((out, errors))
     }
 
     /// Weekly statistics (REST only; conditional requests make repeats free), plus `summary` from
@@ -730,6 +778,14 @@ impl Api {
 
 /// Repositories per GraphQL summary query.
 pub const BATCH: usize = 25;
+/// A failing summary query is halved down to about this many repositories.
+const SMALLEST_BATCH: usize = 6;
+
+/// Errors that asking again (or for less) can't help with.
+fn is_final(e: &anyhow::Error) -> bool {
+    let msg = format!("{e:#}");
+    is_unauthorized(&msg) || is_rate_limited(&msg)
+}
 
 /// What one GraphQL summary says about a repository.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -957,6 +1013,14 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refused_token_signs_out() {
+        assert!(is_unauthorized(&format!("{:#}", anyhow::anyhow!(UNAUTHORIZED).context("sync"))));
+        assert!(!is_unauthorized("GitHub returned 500 for https://api.github.com/repos/me/cs401-homework: oops"));
+        assert!(is_final(&anyhow::anyhow!("GitHub rate limit reached; it resets at 12:00")));
+        assert!(!is_final(&anyhow::anyhow!("GitHub returned 502 for a GraphQL query")));
+    }
+
+    #[test]
     fn rate_limit_backoff() {
         let rate = RateLimit::default();
         let mut h = HeaderMap::new();
@@ -971,6 +1035,8 @@ mod tests {
         assert_eq!(backoff(403, &h, &rate, 1000), Some(std::time::Duration::from_secs(31)));
         rate.reset.store(9000, Ordering::Relaxed);
         assert_eq!(backoff(403, &h, &rate, 1000), None);
+        rate.reset.store(900, Ordering::Relaxed);
+        assert_eq!(backoff(403, &h, &rate, 1000), Some(std::time::Duration::from_secs(1)), "already reset");
     }
 
     #[test]
